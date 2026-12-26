@@ -3,181 +3,218 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>直播控制台 · 预演 / 真实模式</title>
+<title>直播控制台 · VIDUS3Demo</title>
 <style>
-  :root { color-scheme: light; --bg:#f3f6fb; --card:#fff; --line:#dce3ef; --text:#162033; --muted:#66758f; --blue:#2563eb; --soft:#eef4ff; --ok:#15803d; --okbg:#e9f9ee; --warn:#b45309; --warnbg:#fff4df; --red:#b91c1c; --redbg:#fdecec; --purple:#6d28d9; --purplebg:#f2ecff; }
+  :root {
+    color-scheme:light;
+    --bg:#f5f5f6; --card:#fff; --field:#f6f6f7; --line:#16161614;
+    --text:#191a1c; --muted:#66696f; --blue:#006bce; --soft:#edf6ff;
+    --ok:#217451; --okbg:#e9f6ef; --warn:#885616; --warnbg:#fcf3e4;
+    --red:#b53d37; --redbg:#fff0ee;
+    font:14px/1.55 Inter, "PingFang SC","MiSans","Microsoft YaHei","Noto Sans SC",system-ui,sans-serif;
+    font-variant-numeric:tabular-nums;
+  }
   * { box-sizing:border-box; }
-  body { margin:0; background:var(--bg); color:var(--text); font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif; font-size:13px; }
-  .topbar { position:sticky; top:0; z-index:10; background:#fff; border-bottom:1px solid var(--line); padding:12px 18px; display:flex; align-items:center; gap:12px; flex-wrap:wrap; box-shadow:0 2px 10px rgba(20,40,80,.05); }
-  .title { font-size:17px; font-weight:700; margin-right:6px; }
-  .state-badge { padding:5px 11px; border-radius:999px; font-weight:700; font-size:12px; border:1px solid transparent; }
-  .state-idle { background:#eef1f6; color:#475569; }
-  .state-running { background:var(--okbg); color:var(--ok); border-color:#a7e3b8; }
-  .state-paused { background:var(--warnbg); color:var(--warn); border-color:#f3d08a; }
-  .state-ended { background:var(--redbg); color:var(--red); border-color:#f4b5b5; }
-  button { border:1px solid var(--line); background:#fff; color:var(--text); border-radius:9px; padding:7px 12px; font-size:13px; cursor:pointer; }
-  button:hover:not(:disabled) { border-color:#a9bbe0; background:#fafcff; }
-  button.primary { background:var(--blue); border-color:var(--blue); color:#fff; font-weight:600; }
-  button.primary:hover:not(:disabled) { background:#1d4ed8; }
-  button.danger { color:var(--red); border-color:#f0c0c0; }
-  button:disabled { opacity:.45; cursor:not-allowed; }
-  input, select, textarea { font-family:inherit; font-size:13px; color:var(--text); border:1px solid var(--line); border-radius:8px; padding:7px 9px; background:#fff; }
-  textarea { width:100%; resize:vertical; line-height:1.55; }
-  input:focus, select:focus, textarea:focus { outline:2px solid #bfd3ff; border-color:#8fb0f5; }
-  .clockbox { display:flex; align-items:center; gap:14px; margin-left:auto; flex-wrap:wrap; }
-  .clock { font-variant-numeric:tabular-nums; font-size:16px; font-weight:700; }
-  .progress { width:180px; height:8px; border-radius:999px; background:#e6ecf7; overflow:hidden; }
-  .progress > div { height:100%; width:0; background:linear-gradient(90deg,#3b82f6,#22c55e); transition:width .1s linear; }
-  .layout { display:grid; grid-template-columns:minmax(320px, 0.9fr) minmax(480px, 1.45fr) minmax(320px, 0.9fr); gap:14px; padding:14px 18px 28px; align-items:start; }
-  @media (max-width:1250px) { .layout { grid-template-columns:1fr 1fr; } .layout > .col-left { grid-column:1 / -1; } }
-  @media (max-width:850px) { .layout { grid-template-columns:1fr; } .layout > .col-left { grid-column:auto; } }
-  .card { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:14px; box-shadow:0 4px 18px rgba(20,40,80,.045); margin-bottom:14px; }
-  .card h2 { font-size:14px; margin:0 0 4px; }
-  .card .sub { color:var(--muted); font-size:12px; line-height:1.55; margin:0 0 10px; }
-  .row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
-  .row.between { justify-content:space-between; }
+  body { margin:0; background:var(--bg); color:var(--text); }
+  h2,h3,p { margin:0; }
+  h2 { font-size:16px; letter-spacing:-.25px; font-weight:620; }
+  h3,b,strong { font-weight:600; }
+  h3 { font-size:14px; }
+  a { text-decoration:none; color:var(--blue); }
+  a:hover { text-decoration:underline; }
+  .icon { width:18px; height:18px; flex:none; vertical-align:middle; }
+  .row,.topbar,.title,.session-tools,.clockbox,.admin-modal-head,.tabs,.lockbar,.actions { display:flex; align-items:center; gap:8px; }
+  .row,.tabs,.actions { flex-wrap:wrap; }
+  .row.between,.admin-modal-head { justify-content:space-between; }
   .row + .row { margin-top:8px; }
-  .hint { color:var(--muted); font-size:11.5px; line-height:1.5; }
-  .editor { min-height:480px; font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:12px; }
-  .emit { border:1px solid #e7d6b0; background:linear-gradient(180deg,#fffdf8,#fffaf0); }
-  .emit input, .emit select { padding:6px 8px; }
-  .mini-grid { display:grid; grid-template-columns:110px 78px 72px; gap:6px; margin-top:6px; }
-  .mini-grid input, .mini-grid select { width:100%; min-width:0; }
-  .queue-preview { margin-top:7px; background:#fff; border:1px solid #efe1c5; border-radius:8px; padding:7px 9px; font-size:11.5px; color:#6b5a35; max-height:92px; overflow:auto; line-height:1.65; }
-  .idlebox { margin-top:8px; border:1px solid #d6e0f5; background:#f6f9ff; border-radius:10px; padding:8px 10px; font-size:12px; line-height:1.6; color:#31507d; }
-  .idlebox b { color:#1e3a8a; }
-  .cooldown { color:var(--warn); font-weight:600; }
-  .hidden { display:none !important; }
-  .mode-switch { display:grid; grid-template-columns:1fr 1fr; gap:7px; margin:9px 0 8px; }
-  .mode-btn { padding:9px 8px; border-radius:9px; border:1px solid var(--line); background:#fff; color:#475569; font-weight:600; font-size:12.5px; }
-  .mode-btn.active { background:var(--soft); border-color:#9ab8f3; color:var(--blue); box-shadow:inset 0 0 0 1px #b8cef8; }
-  .mode-btn .mode-sub { display:block; font-weight:400; font-size:10.5px; color:var(--muted); margin-top:2px; }
-  .mode-note { font-size:11.5px; line-height:1.55; color:#31507d; background:#f6f9ff; border:1px solid #d6e0f5; border-radius:9px; padding:7px 9px; margin-bottom:9px; }
-  .voicebox { margin-top:10px; border-top:1px dashed #eadfca; padding-top:10px; }
-  .ptt-btn { width:100%; padding:13px 14px; font-size:15px; font-weight:700; border-radius:11px; background:#fff; border:2px solid #7c9fe8; color:#1d4ed8; user-select:none; touch-action:none; }
-  .ptt-btn:hover:not(:disabled) { background:#eff5ff; }
-  .ptt-btn.recording { background:#fdecec; border-color:#e57373; color:#b91c1c; animation:pulse 1s infinite; }
-  @keyframes pulse { 50% { box-shadow:0 0 0 5px rgba(229,115,115,.16); } }
-  .voice-pill { background:#ede9fe; color:#5b21b6; border-color:#c4b5fd; font-weight:700; }
-  .event-row.voice { background:#f5f0ff; border-left:3px solid #7c3aed; }
-  .event-row.paid { border-left:3px solid #d99a2b; }
-  .quick-add { display:grid; grid-template-columns:56px 78px 84px 1fr 64px; gap:6px; align-items:center; margin-top:8px; }
-  .quick-add input, .quick-add select { width:100%; padding:6px; }
-  .msg { font-size:12px; margin-top:7px; min-height:17px; }
-  .msg.ok { color:var(--ok); } .msg.err { color:var(--red); }
-  .event-list { max-height:430px; overflow:auto; border:1px solid var(--line); border-radius:10px; }
-  .event-row { display:grid; grid-template-columns:44px 58px 1fr 84px; gap:7px; align-items:start; padding:7px 9px; border-bottom:1px solid #edf1f8; }
-  .event-row:last-child { border-bottom:0; }
-  .event-row.scheduled { color:#8b97ad; }
-  .event-row.dropped_speech { color:#94a3b8; }
-  .event-row.ignored { color:#a1a1aa; text-decoration:line-through; text-decoration-color:#d4d4d8; }
-  .event-row.pending { background:#fffaf0; }
-  .event-row.selected { background:#eef7ff; }
-  .ev-time { font-family:ui-monospace,Menlo,monospace; color:var(--muted); font-size:11.5px; padding-top:1px; }
-  .ev-speaker { font-weight:600; font-size:12px; overflow:hidden; text-overflow:ellipsis; }
-  .ev-text { font-size:12.5px; line-height:1.5; word-break:break-word; }
-  .ev-status { text-align:right; }
-  .pill { display:inline-block; padding:2px 6px; border-radius:999px; font-size:10.5px; white-space:nowrap; border:1px solid transparent; }
-  .pill.paid { background:var(--warnbg); color:var(--warn); border-color:#f2d18f; font-weight:700; }
-  .pill.st-scheduled { background:#f1f5f9; color:#64748b; }
-  .pill.st-pending { background:var(--warnbg); color:var(--warn); }
-  .pill.st-selected { background:var(--soft); color:var(--blue); font-weight:700; }
-  .pill.st-ignored { background:#f4f4f5; color:#71717a; }
-  .pill.st-dropped_speech { background:#f1f5f9; color:#64748b; }
-  .pill.st-ended { background:var(--redbg); color:var(--red); }
-  .pill.st-failed { background:var(--redbg); color:var(--red); font-weight:700; }
-  .focus-card { background:linear-gradient(135deg,#f7fbff,#eef4ff); border:1px solid #cddcfb; border-radius:12px; padding:11px 12px; min-height:88px; }
-  .focus-card.paid { background:linear-gradient(135deg,#fffaf0,#fff4df); border-color:#f0d196; }
-  .focus-card.voice { background:linear-gradient(135deg,#f8f5ff,#ede9fe); border-color:#c4b5fd; }
-  .focus-label { font-size:11.5px; color:var(--muted); margin-bottom:4px; }
-  .focus-title { font-weight:700; font-size:13px; margin-bottom:4px; }
-  .focus-text { line-height:1.65; white-space:pre-wrap; font-size:13px; }
-  .reply-list { max-height:300px; overflow:auto; display:flex; flex-direction:column; gap:8px; }
-  .reply-item { border:1px solid var(--line); border-radius:10px; padding:8px 10px; background:#fbfdff; }
-  .reply-head { display:flex; justify-content:space-between; gap:8px; color:var(--muted); font-size:11px; margin-bottom:4px; }
-  .reply-text { line-height:1.7; white-space:pre-wrap; font-size:12.5px; }
-  .log { max-height:160px; overflow:auto; background:#0b1020; color:#c8d5f2; border-radius:10px; padding:8px 10px; font-family:ui-monospace,Menlo,monospace; font-size:11px; line-height:1.6; white-space:pre-wrap; }
-  .tabs { display:flex; gap:6px; flex-wrap:wrap; margin-bottom:9px; }
-  .tab { padding:5px 9px; border-radius:8px; border:1px solid var(--line); background:#fff; cursor:pointer; font-size:12px; }
-  .tab.active { background:var(--soft); border-color:#b8cef8; color:var(--blue); font-weight:700; }
-  .pane { display:none; } .pane.active { display:block; }
-  label.f { display:block; font-size:11.5px; color:var(--muted); margin:8px 0 3px; }
-  .admin textarea { font-size:12px; }
-  .admin input[type=text], .admin input[type=number] { width:100%; }
-  .lockbar { display:flex; align-items:center; gap:6px; background:#f8fafc; border:1px solid var(--line); border-radius:8px; padding:7px 9px; margin-bottom:4px; font-size:12px; }
-  .notice { padding:8px 10px; border-radius:9px; background:var(--soft); color:#1e3a8a; border:1px solid #cbdaf9; font-size:12px; line-height:1.55; }
-  .notice.warn { background:var(--warnbg); color:var(--warn); border-color:#f1d09b; }
-  .notice.ok { background:var(--okbg); color:var(--ok); border-color:#a9e2ba; }
-  .statgrid { display:grid; grid-template-columns:repeat(2,1fr); gap:7px; margin-top:8px; }
-  .stat { background:#f8fafc; border:1px solid var(--line); border-radius:8px; padding:6px 8px; }
-  .stat b { display:block; font-size:16px; font-variant-numeric:tabular-nums; }
-  .stat span { font-size:11px; color:var(--muted); }
-  details.collapse { padding:0; }
-  details.collapse > summary { list-style:none; cursor:pointer; display:flex; align-items:center; justify-content:space-between; gap:10px; padding:13px 14px; border-radius:14px; user-select:none; }
-  details.collapse > summary::-webkit-details-marker { display:none; }
-  details.collapse > summary:hover { background:#fafcff; }
-  details.collapse[open] > summary { border-bottom:1px solid var(--line); border-radius:14px 14px 0 0; }
-  details.collapse > .collapse-body { padding:12px 14px 14px; }
-  .summary-title { font-size:14px; font-weight:700; }
-  .summary-meta { display:flex; align-items:center; gap:8px; margin-left:auto; flex-wrap:wrap; justify-content:flex-end; }
-  .summary-caret::after { content:"展开"; font-size:11.5px; color:var(--blue); }
-  details.collapse[open] .summary-caret::after { content:"收起"; }
-  .compact-hint { font-size:11px; color:var(--muted); line-height:1.5; margin:0 0 8px; }
-  .vidu-stage { background:#050814; border:1px solid var(--line); border-radius:10px; min-height:360px; height:clamp(420px, 58vh, 660px); max-height:none; display:flex; align-items:center; justify-content:center; overflow:hidden; position:relative; }
-  #remoteVideo { width:100%; height:100%; max-height:none; object-fit:contain; object-position:center center; background:#050814; display:none; }
-  .vidu-empty { color:#93a4cc; font-size:12px; padding:26px; text-align:center; line-height:1.6; }
-.admin-overlay { position:fixed; inset:0; background:rgba(8, 15, 32, .45); z-index:90; display:flex; align-items:flex-start; justify-content:center; padding:52px 18px 30px; overflow-y:auto; }
-  .admin-modal { width:min(780px, 100%); background:#fff; border-radius:14px; box-shadow:0 20px 60px rgba(8,15,32,.28); overflow:hidden; }
-  .admin-modal-head { display:flex; justify-content:space-between; align-items:center; gap:10px; padding:12px 16px; border-bottom:1px solid var(--line); background:#fff; position:sticky; top:0; z-index:2; }
-  .admin-modal-head h2 { margin:0; }
-  .admin-modal-body { padding:12px 16px 18px; }
-  .admin-modal details.admin { border:0; box-shadow:none; background:transparent; margin:0; padding:0; }
-  .admin-modal details.admin > summary { display:none; }
-  .admin-modal details.admin .collapse-body { padding:0; }
-  @media (max-width:850px) { .vidu-stage { height:420px; min-height:300px; } .admin-overlay { padding:14px 10px 20px; } }
-  /* 右侧弹幕状态：与中间数字人画面并列，列表在右侧内部滚动，不需要滑动整页看弹幕 */
-  .col-right { position:sticky; top:72px; align-self:start; height:calc(100vh - 92px); min-height:420px; display:flex; flex-direction:column; gap:12px; }
-  .col-right > .card { margin-bottom:0; }
-  .col-right > .card:first-child { flex:1 1 auto; min-height:0; display:flex; flex-direction:column; }
-  .col-right > .card:first-child > .row.between { flex:0 0 auto; }
-  .col-right .event-list { flex:1 1 auto; min-height:0; max-height:none; }
-  .col-right > details.collapse { flex:0 0 auto; }
-  .col-right .event-row { grid-template-columns:40px 1fr; grid-template-areas:"time speaker" "text text" "status status"; row-gap:3px; }
-  .col-right .ev-time { grid-area:time; }
-  .col-right .ev-speaker { grid-area:speaker; }
-  .col-right .ev-text { grid-area:text; }
-  .col-right .ev-status { grid-area:status; text-align:left; }
-  @media (max-width:1250px) { .col-right { position:static; height:auto; min-height:0; } .col-right .event-list { max-height:430px; } }
-  @media (max-width:850px) { .col-right { position:static; height:auto; } }
-  .avatar-grid { display:flex; gap:14px; align-items:flex-start; flex-wrap:wrap; }
-  .avatar-preview { width:150px; height:200px; object-fit:contain; background:#050814; border:1px solid var(--line); border-radius:10px; flex:0 0 auto; }
-  .avatar-info { min-width:220px; flex:1; }
-  .avatar-actions { margin-top:10px; }
-  .avatar-pane-preview-note { color:var(--muted); font-size:11.5px; line-height:1.6; }
-  .footer { color:var(--muted); font-size:11px; padding:0 18px 20px; }
-
-  .admin-settings { color:var(--accent, #2455cc); font-weight:650; }
-  .file-entry { margin:48px auto; width:min(90%, 650px); padding:24px; }
+  .row > *, .layout > *, .pane, .collapse-body > * { min-width:0; max-width:100%; }
+  .hint,.sub,.mode-note,.help,.msg,.cooldown,.footer,.focus-label,.reply-head,.stat span { font-size:12px; line-height:1.55; color:var(--muted); overflow-wrap:anywhere; }
+  .sub { margin-bottom:16px; font-size:13px; }
+  button,.nav-link,input,textarea,select { font:inherit; font-size:13px; color:inherit; border-radius:9px; }
+  button,.nav-link { display:inline-flex; align-items:center; justify-content:center; gap:6px; padding:8px 12px; min-height:36px; border:0; background:#f1f1f3; cursor:pointer; font-weight:520; line-height:1.45; }
+  button:hover:enabled,.nav-link:hover { background:#e8e8eb; text-decoration:none; }
+  button:disabled { color:#87888d; background:var(--field); cursor:default; }
+  button.primary:enabled { color:white; background:var(--blue); }
+  button.primary:hover:enabled { background:#0059ac; }
+  button.danger:enabled,#btnViduLeave:enabled { color:var(--red); background:var(--redbg); }
+  button:focus-visible,a:focus-visible,summary:focus-visible,input:focus,textarea:focus,select:focus { outline:2px solid var(--blue); outline-offset:2px; }
+  input:not([type=checkbox]),textarea,select { min-width:0; max-width:100%; padding:8px 12px; background:var(--field); border:1px solid var(--line); }
+  input[type=checkbox] { accent-color:var(--blue); margin:0; width:16px; height:16px; flex:none; }
+  textarea { width:100%; resize:vertical; display:block; line-height:1.65; }
+  .hidden,[hidden],.pane { display:none!important; }
+  .pane.active:not(.hidden) { display:block!important; }
+  .topbar { position:sticky; z-index:10; top:0; padding:12px 24px; gap:16px; background:var(--card); border-bottom:1px solid var(--line); }
+  .title { font-weight:650; font-size:17px; white-space:nowrap; }
+  .brand { display:inline-flex; gap:3px; align-items:center; justify-content:center; height:32px; width:32px; background:#151618; border-radius:10px; }
+  .brand i { width:3px; height:12px; border-radius:3px; transform:skewX(-16deg); background:#fff; }
+  .brand i:nth-child(2) { height:20px; background:#82caff; }
+  .clockbox { margin-left:auto; gap:16px; }
+  .clock { font-size:14px; white-space:nowrap; font-weight:600; }
+  .nav-link,#btnOpenAdmin { background:transparent; }
+  .nav-link:hover,#btnOpenAdmin:hover { background:var(--field); }
+  .session-tools { border-left:1px solid var(--line); padding-left:16px; }
+  #btnResume:disabled,#btnPause:has(+ #btnResume:enabled) { display:none; }
+  .pill,.state-badge { display:inline-flex; gap:6px; align-items:center; color:#606165; background:#f4f4f5; border-radius:6px; padding:3px 8px; font-size:12px; font-weight:500; }
+  .state-badge:before,#viduStatus:before,output:before { content:""; width:6px; height:6px; border-radius:50%; background:currentColor; }
+  .state-running,.notice.ok { color:var(--ok); background:var(--okbg); }
+  .state-paused,.paid.pill,.notice.warn { color:var(--warn); background:var(--warnbg); }
+  .state-ended,.st-failed,.st-ended { color:var(--red); background:var(--redbg); }
+  .st-selected,.voice-pill { background:var(--soft); color:var(--blue); }
+  .layout { max-width:1920px; margin:auto; display:grid; align-items:start; grid-template-columns:minmax(304px,1fr) minmax(0,1.7fr) minmax(304px,1fr); gap:16px; padding:24px; }
+  .card { padding:20px; background:var(--card); border-radius:16px; overflow-wrap:anywhere; }
+  .card + .card { margin-top:16px; }
+  .mode-switch { display:grid; grid-template-columns:1fr 1fr; background:#f1f1f2; gap:4px; padding:4px; border-radius:12px; margin:16px 0 8px; }
+  .mode-btn { background:transparent; color:var(--muted); }
+  .mode-btn.active { background:#fff; color:var(--text); box-shadow:0 1px 3px #00000012; }
+  .tabs { margin-bottom:16px; }
+  .tab { background:none; color:var(--muted); }
+  .tab.active { background:var(--soft); color:var(--blue); font-weight:600; }
+  .tabs[data-group=input] { gap:16px; border-bottom:1px solid var(--line); }
+  .tabs[data-group=input] .tab { border-radius:0; padding:8px 0; background:none; border-bottom:2px solid transparent; }
+  .tabs[data-group=input] .tab.active { color:var(--blue); border-color:currentColor; }
+  .mode-note { margin-bottom:8px; }
+  .mode-note:empty,.msg:empty,.queue-preview:empty { display:none; }
+  .input-section + .input-section { margin-top:16px; padding-top:16px; border-top:1px solid var(--line); }
+  .input-section > * + *, .queue-preview, .msg { margin-top:8px; }
+  .mini-grid { display:grid; gap:8px; grid-template-columns:minmax(0,1fr) 76px 72px; }
+  .mini-grid label { color:var(--muted); font-size:12px; }
+  .mini-grid input,.mini-grid select { display:block; width:100%; margin-top:4px; color:var(--text); height:38px; }
+  .row .stretch { flex:1; min-width:0; }
+  #manualText { flex:1; min-width:0; }
+  .ptt-btn { width:100%; min-height:40px; user-select:none; touch-action:none; }
+  .ptt-btn.recording { color:var(--red); background:var(--redbg); }
+  .ptt-btn:enabled:not(.recording) { background:var(--soft); color:var(--blue); }
+  .mic-tools { font-size:12px; color:var(--muted); }
+  .mic-tools summary { cursor:pointer; }
+  .queue-preview { max-height:132px; font-size:12px; padding:8px; border-radius:8px; background:var(--field); overflow:auto; white-space:pre-wrap; }
+  .cooldown { color:var(--warn); }
+  .msg.ok { color:var(--ok); }
+  .msg.err { color:var(--red); }
+  .quick-add { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:8px; margin-top:8px; }
+  #addText { grid-column:span 2; }
+  .editor { min-height:260px; font:12px/1.5 ui-monospace,monospace; }
+  .vidu-stage { height:clamp(280px,44vh,680px); border-radius:12px; display:grid; place-items:center; overflow:hidden; background:#17181b; color:#f9f9fa; margin:16px 0; position:relative; }
+  #remoteVideo { width:100%; height:100%; position:absolute; inset:0; object-fit:contain; background:#101012; display:none; }
+  .vidu-empty { text-align:center; padding:16px; }
+  .vidu-empty .icon { width:44px; height:44px; color:#a6abb4; }
+  .vidu-empty b { display:block; font-size:16px; margin:16px auto 4px; }
+  .vidu-empty p { color:#acaeb4; font-size:13px; }
+  .actions { margin-bottom:8px; }
+  #btnViduAbandon:disabled,#btnViduVerify:disabled { display:none; }
+  #viduInfo { line-height:1.65; }
+  .focus-card,.notice,.lockbar { margin-top:8px; background:var(--field); padding:12px; border-radius:10px; font-size:13px; line-height:1.65; }
+  .focus-card { margin-top:16px; }
+  .focus-title { font-weight:600; }
+  .focus-label { margin-bottom:4px; }
+  .focus-text,.reply-text { white-space:pre-wrap; }
+  .focus-card.paid .focus-label { color:var(--warn); }
+  .focus-card.voice .focus-label { color:var(--blue); }
+  .idlebox { margin-top:8px; }
+  .reply-list { max-height:280px; overflow:auto; margin-top:8px; }
+  .reply-item { padding:8px 0; border-top:1px solid var(--line); font-size:13px; }
+  .reply-head { margin-bottom:4px; }
+  .col-right { position:sticky; top:88px; height:calc(100dvh - 112px); min-height:440px; display:flex; flex-direction:column; }
+  .col-right > .card:first-child { flex:1; min-height:0; display:flex; flex-direction:column; }
+  .statgrid { display:grid; grid-template-columns:repeat(4,1fr); padding:16px 0; border-bottom:1px solid var(--line); }
+  .stat { text-align:center; }
+  .stat + .stat { border-left:1px solid var(--line); }
+  .stat b { display:block; font-size:21px; font-weight:550; }
+  .event-list { overflow:auto; flex:1; min-height:0; }
+  .empty-list { display:grid; height:100%; justify-items:center; align-content:center; gap:8px; color:var(--muted); font-size:13px; }
+  .empty-list .icon { width:32px; height:32px; color:#989a9d; }
+  .event-row { padding:12px 8px; display:grid; grid-template-columns:auto minmax(0,1fr) auto; gap:4px 8px; align-items:center; border-bottom:1px solid var(--line); }
+  .ev-time { font-size:12px; color:var(--muted); }
+  .ev-speaker { font-weight:600; font-size:13px; }
+  .ev-status { grid-column:3; grid-row:1; }
+  .ev-text { grid-column:1/-1; }
+  .event-row.selected { background:var(--soft); border-radius:8px; }
+  .event-row.ignored,.event-row.dropped_speech { color:#797979; }
+  details.collapse { padding:0; flex:none; }
+  .collapse > summary { cursor:pointer; display:flex; justify-content:space-between; align-items:center; padding:16px 20px; font-weight:600; }
+  .collapse > summary::-webkit-details-marker { display:none; }
+  .summary-caret:after { content:"展开"; color:var(--muted); font-size:12px; font-weight:400; }
+  .collapse[open] .summary-caret:after { content:"收起"; }
+  .log { max-height:160px; margin:0 16px 16px; overflow:auto; white-space:pre-wrap; font:12px/1.6 ui-monospace,monospace; }
+  .admin-overlay { position:fixed; inset:0; padding:5vh 24px; background:#11131566; z-index:90; overflow:auto; }
+  body:has(.admin-overlay:not(.hidden)) { overflow:hidden; }
+  .admin-modal { width:min(900px,100%); margin:auto; background:white; border-radius:20px; overflow:clip; }
+  .admin-modal-head { padding:16px 24px; position:sticky; top:0; background:white; border-bottom:1px solid var(--line); z-index:2; }
+  .admin-modal-head h2 { margin-right:auto; }
+  .admin-modal-head .nav-link { color:var(--blue); }
+  .admin > summary { display:none; }
+  .admin .collapse-body { display:grid; grid-template-columns:152px minmax(0,1fr); gap:16px 24px; padding:24px; align-items:start; }
+  .admin .collapse-body > * { grid-column:2; }
+  .admin .collapse-body > .tabs { grid-column:1; grid-row:1/span 4; align-self:start; position:sticky; top:88px; flex-direction:column; align-items:stretch; gap:4px; }
+  .admin .tab { justify-content:flex-start; font-size:14px; padding:10px 16px; }
+  .admin textarea,.admin input[type=text],.admin input[type=number],.admin select { width:100%; }
+  .admin .notice input:not([type=checkbox]),.admin .notice textarea,.admin .notice select { background:white; }
+  .admin label.f { display:block; font-size:13px; font-weight:550; margin:16px 0 8px; }
+  .avatar-grid { display:flex; flex-wrap:wrap; gap:16px; }
+  .avatar-preview { width:150px; height:200px; border-radius:12px; background:#18191a; object-fit:contain; }
+  .avatar-info { flex:1; min-width:min(220px,100%); }
+  .avatar-actions { margin:16px 0; }
+  .footer,.file-entry { padding:0 24px 24px; margin:auto; max-width:1920px; }
+  .footer summary { cursor:pointer; }
+  .file-entry { margin:48px auto; width:min(90%,650px); padding:24px; }
+  @media(max-width:1250px) {
+    .layout { padding:16px; gap:12px; grid-template-columns:minmax(288px,1fr) minmax(0,1.4fr) minmax(288px,1fr); }
+    .card { padding:16px; }
+    .topbar { padding:12px 16px; gap:8px; }
+    #nextHint { display:none; }
+    .col-right { top:80px; height:calc(100dvh - 96px); }
+  }
+  @media(max-width:980px) {
+    .layout { grid-template-columns:minmax(288px,1fr) minmax(0,1.45fr); }
+    .col-left { grid-row:1/span 2; }
+    .col-right { position:static; height:460px; min-height:0; }
+    .topbar { flex-wrap:wrap; }
+    .title { font-size:15px; }
+    .clockbox { order:1; }
+    .session-tools { order:2; }
+  }
+  @media(max-width:720px) {
+    .layout { grid-template-columns:minmax(0,1fr); gap:16px; }
+    .col-left { grid-row:auto; }
+    .col-center { order:-1; }
+    .topbar { padding:8px 12px; gap:8px; }
+    .clockbox { margin:0; }
+    .session-tools { padding:0; border:0; margin-left:auto; gap:4px; }
+    .session-tools button,.topbar .nav-link,#btnOpenAdmin { padding:8px; }
+    .title { margin-right:auto; }
+    .topbar .nav-link { font-size:0; gap:0; }
+    #stateBadge { display:none; }
+    .admin-overlay { padding:8px; }
+    .admin-modal-head { padding:12px 16px; }
+    .admin .collapse-body { display:block; padding:16px; }
+    .admin .collapse-body > .tabs { flex-direction:row; position:static; gap:4px; }
+    .admin .tab { font-size:13px; padding:8px; }
+    #configMsg { margin-bottom:8px; }
+    .vidu-stage { height:clamp(220px,36vh,380px); }
+    .clock { font-size:12px; }
+  }
 </style>
 <!-- rtc-sdk -->
 </head>
 <body>
-<div class="topbar">
-  <div class="title">直播控制台 · 预演 / 真实模式</div>
-  <span id="stateBadge" class="state-badge state-idle">未开始</span>
-  <button id="btnStart" class="primary">开始</button>
-  <button id="btnPause" disabled>暂停</button>
-  <button id="btnResume" disabled>继续</button>
-  <button id="btnStop" class="danger" disabled>停止</button>
-  <button id="btnReset">重置</button>
-  <button id="btnOpenAdmin">后台管理</button>
+<header class="topbar">
+  <div class="title"><span class="brand" aria-hidden="true"><i></i><i></i><i></i></span>直播控制台</div>
   <span class="pill st-scheduled" id="realModeBadge">预演模式</span>
+  <span id="stateBadge" class="state-badge state-idle">未开始</span>
   <div class="clockbox">
-    <span class="hint" id="nextHint">下一轮：—</span>
-    <div class="progress" style="display:none"><div id="progressBar"></div></div>
-    <span class="clock" id="clock">0.0s · 节目计时</span>
+    <span class="hint" id="nextHint"></span>
+    <div hidden><div id="progressBar"></div></div>
+    <span class="clock" id="clock">0.0s</span>
   </div>
-</div>
+  <div class="session-tools">
+    <button id="btnStart" class="primary">开始</button>
+    <button id="btnPause" disabled>暂停</button>
+    <button id="btnResume" disabled>继续</button>
+    <button id="btnStop" class="danger" disabled>停止</button>
+    <button id="btnReset">重置</button>
+  </div>
+  <a class="nav-link" href="/settings.html" target="_blank" rel="noopener noreferrer" aria-label="服务配置" title="服务配置"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 3a7 7 0 0 0-6.4 9.8L3 17.4V21h4v-3h3v-2l1-1A7 7 0 1 0 14 3M16 8h.01"/></svg>服务配置</a>
+  <button id="btnOpenAdmin"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7h5m4 0h9M3 17h10m4 0h4M8 7a2 2 0 1 0 4 0 2 2 0 1 0-4 0M13 17a2 2 0 1 0 4 0 2 2 0 1 0-4 0"/></svg>后台管理</button>
+</header>
 
 <div class="layout">
   <!-- 左：弹幕输入（一个模块，三个页签） -->
@@ -187,73 +224,54 @@
         <h2>弹幕输入</h2>
         <span class="pill st-pending" id="emitState">未运行</span>
       </div>
-      <p class="sub">先选一种弹幕发送方式；未连接真实数字人时只在本地预演（不调用模型/Vidu/TTS），连接后启用真实 DeepSeek/TTS/Vidu 并按实际用量计费。</p>
       <div class="mode-switch">
-        <button id="modeQueue" class="mode-btn active">手动发送<span class="mode-sub">打字 / 语音 / 队列</span></button>
-        <button id="modeTimeline" class="mode-btn">自动发送<span class="mode-sub">预设弹幕列表（按秒自动播放）</span></button>
+        <button id="modeQueue" class="mode-btn active">手动发送</button>
+        <button id="modeTimeline" class="mode-btn">自动发送</button>
       </div>
-      <div class="mode-note" id="modeNote">当前：手动发送。发射台内含语音输入（最高优先级）、手动弹幕、发送队列；「预设弹幕列表」与发射台平级，用于导入/编辑脚本再载入发射台。</div>
+      <div class="mode-note" id="modeNote"></div>
       <div class="tabs" data-group="input">
         <button class="tab active" data-pane="emitter">发射台</button>
         <button class="tab" data-pane="preset">预设弹幕列表</button>
       </div>
 
       <div id="pane-emitter" class="pane active" data-group="input">
-        <div class="notice" style="margin-bottom:8px">
-          <b>发射台只负责把内容发出去。</b><br>
-          ① <b>语音输入</b>：本地主人，最高优先级；② <b>手动发射弹幕</b>：模拟观众发普通/付费弹幕；③ <b>发送队列</b>：随机/顺序/自动发送时取用。<br>
-          刚开始发送队列为空（不默认装任何弹幕）。弹幕来源统一到同级「预设弹幕列表」导入（外部 JSON / 选题弹幕）后，点“从预设弹幕列表载入发送队列”。
-        </div>
-
-        <div class="row between" style="border-top:1px dashed #eadfca;padding-top:9px">
-          <b>① 语音输入 · 本地主人（最高优先级）</b>
-          <span class="hint">只采集麦克风，不采集摄像头</span>
-        </div>
-        <p class="hint" style="margin:4px 0 7px">按住说话，松开后转写。普通插话排在下一轮，明确说“停下”或“换个话题”会尝试打断正在播放的回复。开启真实转写后，录音上传至阿里云并可能计费。</p>
-        <label class="hint" style="display:flex;align-items:flex-start;gap:6px;margin:0 0 7px;line-height:1.45">
-          <input type="checkbox" id="asrEnabled" style="margin-top:2px">
-          <span>启用真实 ASR 转写（默认关闭；开启后才会录音并上传阿里云，关闭则不会上传，只能用下方占位文本测试语音优先级）</span>
-        </label>
-        <button id="btnVoice" class="ptt-btn" disabled>按住说话（请先开始）</button>
-        <div class="row" style="margin-top:6px">
-          <input id="voiceStubText" placeholder="测试用：输入一条“你说的话”" style="flex:1;min-width:160px">
-          <button id="btnVoiceStub">作为语音焦点发送</button>
-        </div>
-        <div class="row" style="margin-top:6px">
-          <button id="btnMicTest">测试麦克风权限（只录音）</button>
-        </div>
-        <div class="msg" id="voiceMsg"></div>
-
-        <div class="row" style="margin-top:12px;border-top:1px dashed #eadfca;padding-top:10px">
-          <b>② 手动发射弹幕</b><span class="hint" id="manualCooldown"></span>
-        </div>
-        <div class="mini-grid">
-          <input id="manualSpeaker" placeholder="用户" value="观众">
-          <select id="manualKind"><option value="normal">普通</option><option value="paid">付费</option></select>
-          <input id="manualAmount" type="number" min="0" value="30" title="内部权重">
-        </div>
-        <div class="row" style="margin-top:6px">
-          <input id="manualText" placeholder="输入一条弹幕，按回车或点发送" style="flex:1;min-width:170px">
-          <button id="btnManualSend" class="primary">发送这一条</button>
-        </div>
-        <div class="row" style="margin-top:6px">
-          <button id="btnManualBank">随机发一条队列弹幕</button>
-          <button id="btnManualNext">顺序发下一条队列弹幕</button>
-        </div>
-        <div class="hint" style="margin-top:5px">手动输入可直接发送，间隔至少 0.5 秒。随机和顺序发送需要先载入队列。</div>
-        <div class="msg" id="manualMsg"></div>
-
-        <div class="row between" style="margin-top:12px;border-top:1px dashed #eadfca;padding-top:10px">
-          <b>③ 发送队列</b>
-          <span class="hint">随机 / 顺序 / 自动发送取用</span>
-        </div>
-        <div class="row" style="margin-top:4px">
-          <button id="btnEditorToQueue">从预设弹幕列表载入发送队列</button>
-          <span class="hint">外部 JSON 导入在「预设弹幕列表」里；不在此处</span>
-        </div>
-        <div class="row" style="margin-top:6px">
-          <span class="hint"><b>当前发送队列：</b></span><span class="hint" id="queueHint"></span>
-        </div>
+        <section class="input-section">
+          <div class="row between"><h3>发送弹幕</h3><span class="hint" id="manualCooldown"></span></div>
+          <div class="mini-grid">
+            <label>昵称<input id="manualSpeaker" placeholder="昵称" value="观众"></label>
+            <label>类型<select id="manualKind"><option value="normal">普通</option><option value="paid">付费</option></select></label>
+            <label>付费权重<input id="manualAmount" type="number" min="0" value="30" title="仅用于付费弹幕排序"></label>
+          </div>
+          <div class="row">
+            <input id="manualText" placeholder="输入弹幕，回车发送" aria-label="弹幕内容">
+            <button id="btnManualSend" class="primary">发送</button>
+          </div>
+          <div class="msg" id="manualMsg" role="status"></div>
+        </section>
+        <section class="input-section">
+          <div class="row between">
+            <h3 title="① 语音输入 · 本地主人（最高优先级）">现场语音</h3>
+            <label class="row hint"><input type="checkbox" id="asrEnabled">启用 ASR 转写</label>
+          </div>
+          <p class="hint">开启后，麦克风录音会上传到阿里云并可能计费。普通插话下一轮优先回应，说“停下”可打断。</p>
+          <button id="btnVoice" class="ptt-btn" disabled>按住说话</button>
+          <details class="mic-tools">
+            <summary>测试麦克风与语音优先级</summary>
+            <div class="row" style="margin-top:8px">
+              <input id="voiceStubText" class="stretch" placeholder="用文字模拟插话" aria-label="模拟语音内容">
+              <button id="btnVoiceStub">模拟插话</button>
+            </div>
+            <div class="row"><button id="btnMicTest">测试麦克风权限</button></div>
+          </details>
+          <div class="msg" id="voiceMsg" role="status"></div>
+        </section>
+        <section class="input-section">
+          <div class="row between"><h3>发送队列</h3><button id="btnEditorToQueue">载入预设</button></div>
+          <div class="hint" id="queueHint"></div>
+          <div class="row">
+            <button id="btnManualNext">发下一条</button>
+            <button id="btnManualBank">随机发送</button>
+          </div>
         <div class="queue-preview" id="queuePreview"></div>
         <div class="row hidden" style="margin-top:9px">
           <label class="hint">最短间隔 <input id="autoMin" type="number" min="0.5" step="0.1" value="0.5" style="width:62px"></label>
@@ -263,15 +281,16 @@
           <button id="btnAutoStop" disabled>停止自动发送</button>
         </div>
         <div class="hint hidden" id="autoHint">自动发送未启动。</div>
+        </section>
       </div>
 
       <div id="pane-preset" class="pane" data-group="input">
-        <p class="sub"><b>预设弹幕列表 / 自动发送时间线</b>（与发射台平级）：JSON 数组，每条含 <code>t</code>（秒）、<code>speaker</code>、<code>text</code>、<code>kind</code>（normal/paid），付费可加内部 <code>amount</code>。<b>外部弹幕文件统一在这里导入</b>；手动发送时点“载入到发射台发送队列”，自动发送时点顶部“开始”按 t 自动触发。</p>
+        <p class="sub">导入 JSON 数组或编辑下方脚本。每条填写时间 t（秒）、昵称 speaker、内容 text 和类型 kind（normal / paid）。付费留言可加 amount 作为权重。</p>
         <textarea id="scenarioEditor" class="editor" spellcheck="false"></textarea>
         <div class="row" style="margin-top:8px">
           <button id="btnApplyScenario" class="primary">保存预设并重置</button>
           <button id="btnValidate">校验格式</button>
-          <button id="btnPresetLoadQueue">载入到发射台发送队列</button>
+          <button id="btnPresetLoadQueue">载入发送队列</button>
           <button id="btnExport">导出 JSON</button>
           <button id="btnImport">导入外部 JSON</button>
           <input type="file" id="fileInput" accept=".json,application/json" style="display:none">
@@ -303,10 +322,14 @@
       </div>
       <div class="vidu-stage">
         <video id="remoteVideo" autoplay playsinline muted></video>
-        <div class="vidu-empty" id="viduEmpty">点击下方“连接数字人”会创建真实 Vidu 组件版会话并产生费用；未连接时页面只跑本地文字预演，不调用 DeepSeek / TTS / Vidu（开启真实 ASR 时录音转写会产生阿里云费用）。</div>
+        <div class="vidu-empty" id="viduEmpty">
+          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 9V6a3 3 0 0 1 3-3h3m6 0h3a3 3 0 0 1 3 3v3m0 6v3a3 3 0 0 1-3 3h-3m-6 0H6a3 3 0 0 1-3-3v-3M8 11v2m4-6v10m4-7v4"/></svg>
+          <b>等待数字人画面</b>
+          <p>连接后在这里收看实时音画</p>
+        </div>
       </div>
-      <div class="row" style="margin-top:8px">
-        <button id="btnViduConnect" class="primary">连接数字人（真实会话）</button>
+      <div class="actions">
+        <button id="btnViduConnect" class="primary">连接数字人</button>
         <button id="btnViduLeave" disabled>断开数字人</button>
         <button id="btnViduSound" disabled>开启声音</button>
         <button id="btnViduVerify" disabled>核查上次会话</button>
@@ -316,7 +339,7 @@
     </div>
     <div class="card">
       <div class="row between">
-        <h2>当前焦点 / 主播回复</h2>
+        <h2>主播回复</h2>
         <span class="hint" id="speakingHint">空闲</span>
       </div>
       <div id="focusCard" class="focus-card">
@@ -336,7 +359,7 @@
   <div class="col-right">
     <div class="card">
       <div class="row between">
-        <h2>实时弹幕流 / 状态</h2>
+        <h2>实时弹幕</h2>
         <div class="row"><span class="hint" id="poolHint"></span></div>
       </div>
       <div class="statgrid" id="statGrid"></div>
@@ -346,7 +369,7 @@
     <details class="card collapse" id="logPanel">
       <summary>
         <span class="summary-title">运行事件日志</span>
-        <span class="summary-meta"><span class="hint">运行记录</span><span class="summary-caret"></span></span>
+        <span class="summary-meta"><span class="summary-caret"></span></span>
       </summary>
       <div class="collapse-body">
         <div class="log" id="eventLog"></div>
@@ -357,14 +380,14 @@
 <div id="adminOverlay" class="admin-overlay hidden" role="dialog" aria-modal="true" aria-label="后台管理">
   <div class="admin-modal">
     <div class="admin-modal-head">
-      <h2>后台管理 · Harness 模块</h2>
-      <a class="admin-settings" href="/settings.html" target="_blank" rel="noopener noreferrer">服务配置</a>
+      <h2>后台管理</h2>
+      <a class="nav-link" href="/settings.html" target="_blank" rel="noopener noreferrer">服务配置</a>
       <button id="btnCloseAdmin" type="button">关闭</button>
     </div>
     <div class="admin-modal-body">
       <details class="card collapse admin" id="adminPanel" open>
       <summary>
-        <span class="summary-title">后台管理 · Harness 模块</span>
+        <span class="summary-title">后台管理</span>
         <span class="summary-meta">
           <span class="hint" id="adminSummary">当前主题：—</span>
           <span class="pill st-ended" id="configVersion">v1</span>
@@ -372,7 +395,6 @@
         </span>
       </summary>
       <div class="collapse-body">
-        <p class="sub">查看/编辑 Harness 设定；保存在浏览器本地（保存配置本身不调用付费服务；真实会话调用仍按模式计费）。性格默认锁定，主线/主题与下播设置可调整，修改在下一轮边界/重置时生效。</p>
         <div class="tabs" data-group="admin">
           <button class="tab active" data-pane="role">角色模块</button>
           <button class="tab" data-pane="voice">音色</button>
@@ -415,13 +437,8 @@
             <option value="volcengine">豆包语音 3.0（火山引擎）</option>
           </select>
           <div class="notice" id="voiceVolcKeyBox" style="display:none">
-            <b>豆包语音 API Key</b>
-            <div class="hint">仅保存在本机缓存目录（不进仓库、不回显）；也可用环境变量 VOLC_TTS_API_KEY。保存后再切换豆包音色/合成。</div>
-            <div class="row" style="margin-top:5px">
-              <input type="password" id="voiceVolcKey" placeholder="粘贴豆包语音控制台 API Key" autocomplete="off" style="min-width:260px">
-              <button id="btnVoiceSaveVolcKey" type="button">保存豆包 Key</button>
-            </div>
-            <div class="msg" id="voiceVolcKeyMsg"></div>
+            <a class="nav-link" href="/settings.html#volc" target="_blank" rel="noopener noreferrer">前往服务配置管理豆包密钥</a>
+            <span id="voiceVolcKeyMsg" class="hint"></span>
           </div>
           <div class="notice">
             <div><b>当前音色：</b><span id="voiceCurrentId">—</span></div>
@@ -589,7 +606,11 @@
     </div>
   </div>
 </div>
-<div class="footer">直播控制台 v0.1：未连接数字人时仅本地预演（不调用 DeepSeek/TTS/Vidu；开启真实 ASR 时录音转写会产生阿里云费用）；默认不录播；曲库未接入不承诺播放。连接后启用真实 DeepSeek/TTS/Vidu（约 1 积分/秒）；暂停不等于断开，仍按秒计费；关闭页面只会尽力发送挂断请求，不保证成功。请查看数字人卡片中的后端时限；暂停超 20 秒、首帧超时、失联等安全保护仍会发起终止或清理；必须核对原 live_id 为 ended，未确认会锁定新场，实际以控制台账单为准。本机紧急停止：<code>curl -s -X POST http://127.0.0.1:8778/api/vidu/stop</code>（带 session_id 的旧 stop/beacon 不会停新场）。</div>
+<details class="footer">
+  <summary>计费与紧急停止</summary>
+  <p>暂停不等于断开，真实会话仍按秒计费。关闭页面只会尽力发送挂断请求，必须核对原 live_id 为 ended，未确认会锁定新场。转写、模型和语音合成另行计费。</p>
+  <p>本机紧急停止命令 <code id="stopCommand">curl -s -X POST http://127.0.0.1:8778/api/vidu/stop</code></p>
+</details>
 
 <script>
 const IDLE_MOTIONS = [
@@ -870,7 +891,7 @@ function applyTopicPreset(key, opts = {}) {
   if (opts.loadDanmaku) {
     const f = TOPIC_DANMAKU_FILES[key];
     if (f) loadTopicScenario(f, 'preset').then(ok => {
-      if (ok) setTopicMsg(`已载入选题预设，并把对应弹幕放入「预设弹幕列表」：${preset.label} / ${f}。需要发送时到发射台点“从预设弹幕列表载入发送队列”。`, 'ok');
+      if (ok) setTopicMsg(`已载入选题预设，并把对应弹幕放入「预设弹幕列表」：${preset.label} / ${f}。需要发送时到发射台点「载入预设」。`, 'ok');
     });
   }
   renderAll();
@@ -889,7 +910,7 @@ async function loadTopicScenario(filename, target) {
       const arr = (Array.isArray(data) ? data : []).map((x, i) => ({ ...x, t: Number.isFinite(Number(x.t)) ? Number(x.t) : i * 5 }));
       el('scenarioEditor').value = JSON.stringify(arr, null, 2);
       parseAndApplyScenario(false);
-      setTopicMsg(`已把选题弹幕放入预设弹幕列表：${filename}（${arr.length} 条，缺 t 的按 5s 间隔补齐）。手动发送请到发射台点“从预设弹幕列表载入发送队列”；自动发送模式会按 t 播。`, 'ok');
+      setTopicMsg(`已把选题弹幕放入预设弹幕列表：${filename}（${arr.length} 条，缺 t 的按 5s 间隔补齐）。手动发送请到发射台点「载入预设」；自动发送模式会按 t 播。`, 'ok');
       addLog(`已载入选题弹幕到预设弹幕列表：${filename}（${arr.length} 条）。`);
     } else {
       el('scenarioEditor').value = JSON.stringify(data, null, 2);
@@ -1005,7 +1026,7 @@ async function applyVoiceFromPanel() {
     const provider = (el('voiceProvider') && el('voiceProvider').value) || 'qwen';
     if (provider === 'volcengine' && el('voiceVolcKeyMsg') && !el('voiceVolcKeyMsg').textContent.includes('已配置')) {
       // 不阻止保存，后端合成时会给出明确缺 key 错误；仅提示
-      addLog('提示：豆包 API Key 可能尚未配置；请确认在音色页保存后再合成。');
+      addLog('提示：豆包 API Key 可能尚未配置；请在服务配置中保存后再合成。');
     }
     const res = await apiFetch('/api/tts/voice', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ voice_id: vid, name: (el('voiceNameInput') && el('voiceNameInput').value || '').trim(), provider }) });
     const data = await res.json().catch(() => ({}));
@@ -1042,21 +1063,7 @@ async function cloneVoiceFromPanel() {
     setVoiceCloneMsg('克隆音色失败：' + (e && e.message ? e.message : String(e)), 'err');
   }
 }
-async function saveVolcKeyFromPanel() {
-  const key = (el('voiceVolcKey') && el('voiceVolcKey').value || '').trim();
-  if (!key) { const m = el('voiceVolcKeyMsg'); if (m) { m.textContent = '请输入豆包语音 API Key。'; m.className = 'msg err'; } return; }
-  try {
-    const res = await apiFetch('/api/tts/voice/volc/key', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ api_key: key }) });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok || data.ok === false) throw new Error(data.error || ('HTTP ' + res.status));
-    if (el('voiceVolcKey')) el('voiceVolcKey').value = '';
-    renderVoiceInfo(data);
-    const m = el('voiceVolcKeyMsg'); if (m) { m.textContent = data.message || '豆包 API Key 已保存到本机缓存。'; m.className = 'msg ok'; }
-    addLog('豆包语音 API Key 已保存到本机缓存（未回显、未入库）。');
-  } catch (e) {
-    const m = el('voiceVolcKeyMsg'); if (m) { m.textContent = '保存失败：' + (e && e.message ? e.message : String(e)); m.className = 'msg err'; }
-  }
-}
+
 async function cloneVolcVoiceFromPanel() {
   const f = el('voiceVolcFile') && el('voiceVolcFile').files && el('voiceVolcFile').files[0];
   if (!f) { const m = el('voiceVolcCloneMsg'); if (m) { m.textContent = '请先选择参考音频（10–60 秒，≤10MB）。'; m.className = 'msg err'; } return; }
@@ -1319,8 +1326,8 @@ function renderQueue() {
   const q = state.queue;
   el('queueHint').textContent = q.length
     ? `当前队列：${state.queueLabel} · 共 ${q.length} 条 · 已发送 ${Math.min(state.queueIndex, q.length)} 条`
-    : '当前发送队列为空：请到「预设弹幕列表」导入外部 JSON 或选题弹幕，再点“载入到发射台发送队列”。';
-  if (!q.length) { el('queuePreview').textContent = '（空）'; return; }
+    : '队列为空，可从「预设弹幕列表」导入。';
+  if (!q.length) { el('queuePreview').textContent = ''; return; }
   const start = Math.min(state.queueIndex, Math.max(0, q.length - 1));
   const preview = q.slice(start, start + 6).map((item, i) => `${start + i + 1}. ${item.speaker}${item.kind === 'paid' ? '（付费·内部权重 ' + item.amount + '）' : ''}：${item.text}`);
   el('queuePreview').textContent = preview.join('\n') + (q.length > start + 6 ? `\n…还有 ${q.length - start - 6} 条` : '');
@@ -2277,7 +2284,7 @@ function retryRealFocus() {
 }
 function sessionLimitText() {
   if (!state.serverVersion) return '连接前请确认后端时限';
-  return state.viduMaxSeconds > 0 ? `后端保护目标 ${state.viduMaxSeconds} 秒` : '不限时，请手动停止';
+  return state.viduMaxSeconds > 0 ? `单场 ${state.viduMaxSeconds} 秒后自动请求挂断` : '不限时，请手动停止';
 }
 function renderViduInfo() {
   const badge = el('realModeBadge');
@@ -2307,7 +2314,7 @@ function renderViduInfo() {
     badge.textContent = '真实模式';
     badge.className = 'pill st-selected';
     connectBtn.disabled = true;
-    connectBtn.textContent = '连接数字人（真实会话）';
+    connectBtn.textContent = '连接数字人';
     leaveBtn.disabled = false;
     const elapsed = state.viduStartedAt ? Math.max(0, (Date.now() - state.viduStartedAt) / 1000) : 0;
     const hasLimit = state.viduMaxSeconds > 0;
@@ -2316,7 +2323,7 @@ function renderViduInfo() {
     const pauseNote = state.mode === 'paused' ? ` | 已暂停但 Vidu 仍在计费（已打断当前轮，暂停超 20 秒会发起终止；仍需核对 ended）` : '';
     setViduStatus(`已连接 · ${stage} · ${elapsed.toFixed(0)}s`, 'st-selected');
     const limitNote = hasLimit ? `最长 ${state.viduMaxSeconds}s，剩余约 ${remain.toFixed(0)} 秒` : '不限时（手动停止）';
-    el('viduInfo').textContent = `DeepSeek 台词 + 语音合成 + Vidu 组件版 | live_id ${state.viduLiveId || '—'} | 已运行约 ${elapsed.toFixed(0)} 秒（约 ${elapsed.toFixed(0)} 积分估算，实际以控制台为准）| ${limitNote} | ${stage}${pauseNote} | 停止模拟会发起挂断并核对 ended（未确认保持待核查）| ${state.serverVersion || FRONTEND_VERSION}`;
+    el('viduInfo').textContent = `DeepSeek 台词 + 语音合成 + Vidu 组件版 | live_id ${state.viduLiveId || '—'} | 已运行约 ${elapsed.toFixed(0)} 秒（约 ${elapsed.toFixed(0)} 积分估算，实际以控制台为准）| ${limitNote} | ${stage}${pauseNote} | 停止或切换发送模式会挂断，须核对 ended| ${state.serverVersion || FRONTEND_VERSION}`;
     if (state.viduJoined && soundBtn && el('remoteVideo') && el('remoteVideo').style.display !== 'none') soundBtn.disabled = !!el('remoteVideo').muted ? false : soundBtn.disabled;
   } else if (state.viduConnecting) {
     badge.textContent = '连接中';
@@ -2337,7 +2344,7 @@ function renderViduInfo() {
     badge.textContent = '待核查 / 上次结束未确认';
     badge.className = 'pill st-pending';
     connectBtn.disabled = true;
-    connectBtn.textContent = '连接数字人（真实会话）';
+    connectBtn.textContent = '连接数字人';
     leaveBtn.disabled = true;
     if (verifyBtn) verifyBtn.disabled = false;
     setViduStatus('上一场尚未确认 ended，已锁定新会话', 'st-pending');
@@ -2345,12 +2352,12 @@ function renderViduInfo() {
   } else {
     const endedBefore = state.backendState === 'ended';
     badge.textContent = endedBefore ? '上一场已结束' : '预演模式';
-    badge.className = endedBefore ? 'pill st-scheduled' : 'pill st-scheduled';
+    badge.className = 'pill st-scheduled';
     connectBtn.disabled = false;
-    connectBtn.textContent = '连接数字人（真实会话）';
+    connectBtn.textContent = '连接数字人';
     leaveBtn.disabled = true;
     setViduStatus(endedBefore ? '上一场已确认 ended · 预演模式' : '未连接 · 预演模式', 'st-scheduled');
-    el('viduInfo').textContent = `未连接时仅本地预演。真实模式将使用 DeepSeek 台词 + 语音合成 + Vidu 组件版（按秒计费，${sessionLimitText()}）；暂停不等于断开仍计费；关闭页面仅尽力发送挂断请求，不保证成功；停止/超时后会核对 ended，未确认会锁定新场。真实 ASR 默认关闭；版本 ${state.serverVersion || FRONTEND_VERSION}。`;
+    el('viduInfo').textContent = `真实连接按秒计费，暂停仍计费。${sessionLimitText()}。`;
   }
 }
 async function joinRtcViewer(rtc, sessionId, connectToken) {
@@ -2569,7 +2576,7 @@ async function connectVidu() {
     if (state.rtcStage === 'idle') state.rtcStage = 'joined';
     armFirstFrameTimeout(data.session_id, connectToken);
     sendHeartbeatOnce();
-    addLog('真实模式已连接：后续弹幕/语音将使用 DeepSeek + TTS + Vidu；暂停仍按秒计费；停止模拟会发起挂断并核对 ended（未确认保持待核查）。');
+    addLog('真实模式已连接：后续弹幕/语音将使用 DeepSeek + TTS + Vidu；暂停仍按秒计费；停止或切换发送模式会挂断，须核对 ended。');
     renderAll();
     if (state.mode === 'running') triggerOpeningIfNeeded();
   } catch (e) {
@@ -2768,7 +2775,7 @@ async function uploadSelectedAvatar() {
     if (!res.ok || data.ok === false) throw new Error(data.error || ('HTTP ' + res.status));
     selectedAvatarFile = null;
     el('avatarFile').value = '';
-    el('avatarSelectedHint').textContent = '已上传；下一场点击“连接数字人（真实会话）”时使用新形象。';
+    el('avatarSelectedHint').textContent = '已上传；下一场点击“连接数字人”时使用新形象。';
     addLog(`人物形象已更新：${data.name || f.name}（下一场真实会话生效）。`);
     setAvatarMsg('已保存。当前已连接会话不变；断开后重新连接即使用新形象。', 'ok');
     await loadAvatarInfo();
@@ -2981,7 +2988,7 @@ function renderAll() {
   el('clock').textContent = `${fmtClock(state.clock)}s · 节目计时`;
   el('progressBar').style.width = '0%';
   const upcoming = state.events.filter(e => e.status === 'scheduled').sort((a, b) => a.t - b.t)[0];
-  el('nextHint').textContent = state.sendMode === 'timeline' ? (upcoming ? `下一轮：${upcoming.t.toFixed(1)}s（${upcoming.speaker}）` : '没有更多预设弹幕') : `手动发送模式 · 发送队列 ${state.queue.length} 条`;
+  el('nextHint').textContent = state.sendMode === 'timeline' ? (upcoming ? `下一轮：${upcoming.t.toFixed(1)}s（${upcoming.speaker}）` : '没有更多预设弹幕') : `队列 ${state.queue.length} 条`;
   el('eventCountHint').textContent = `共 ${state.events.length} 条预设弹幕`;
   renderEventList();
   renderFocus();
@@ -3001,7 +3008,7 @@ function renderEventList() {
   const canScroll = typeof list.scrollHeight === 'number' && typeof list.clientHeight === 'number';
   const stickBottom = !canScroll || (list.scrollHeight - list.scrollTop - list.clientHeight) < 60;
   if (!sorted.length) {
-    list.innerHTML = '<div class="hint" style="padding:12px">还没有弹幕记录。发送弹幕后会显示在这里，并标注“已选中 / 待处理 / 丢弃 / 忽略”等状态。</div>';
+    list.innerHTML = '<div class="empty-list"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 14a4 4 0 0 1-4 4h-5l-6 3v-4a4 4 0 0 1-2-3V8a4 4 0 0 1 4-4h9a4 4 0 0 1 4 4zM8 9h7m-7 4h4"/></svg>等待第一条弹幕</div>';
     return;
   }
   list.innerHTML = sorted.map(e => {
@@ -3079,7 +3086,7 @@ function renderFocus() {
     const idleFocusHint = state.mode === 'idle'
       ? (state.realMode
         ? '真实会话已连接：DeepSeek/TTS/Vidu 按实际调用与时长计费；暂停仍计费；停止或超时后会核对原 live_id 是否为 ended。'
-        : '点击顶部「开始」；然后用左侧发射台手动发弹幕，或切到 ASR 语音输入。未连接真实会话时仅本地预演，不调用 DeepSeek / Qwen TTS / Vidu（开启真实 ASR 时录音转写会产生费用）。')
+        : '点击「开始」可在本地预演弹幕调度。需要实时音画时，请先连接数字人。')
       : '付费弹幕优先；普通弹幕排队，超过 120 秒过期；相似/重复弹幕合并成一个焦点。';
     card.innerHTML = `<div class="focus-label">当前状态</div>
       <div class="focus-title">${state.mode === 'running' ? '等待下一条合适弹幕…' : state.mode === 'paused' ? pausedTitle : state.mode === 'ended' ? '已结束 / 已下播' : '未开始'}</div>
@@ -3090,7 +3097,7 @@ function renderFocus() {
 }
 function renderReplies() {
   const box = el('replyList');
-  el('replyCountHint').textContent = `共 ${state.replies.length} 条回复（预演/真实）`;
+  el('replyCountHint').textContent = `共 ${state.replies.length} 条`;
   if (!state.replies.length) { box.innerHTML = '<div class="hint">还没有回复。</div>'; return; }
   box.innerHTML = state.replies.slice().reverse().map(r => `<div class="reply-item">
     <div class="reply-head"><span>第 ${r.turn} 轮 · t=${r.t.toFixed(1)}s · ${r.kind === 'opening' ? '开场白' : r.kind === 'voice' ? '语音最高优先' : r.kind === 'paid' ? '付费优先' : r.kind === 'merged' ? '相似合并' : '普通弹幕'} · ${r.real ? '真实' : '预演'}</span><span>${r.real ? '音频' : '模拟'}时长 ${r.duration.toFixed(1)}s</span></div>
@@ -3101,8 +3108,8 @@ function renderStats() {
   const counts = { scheduled: 0, pending: 0, selected: 0, ignored: 0, dropped_speech: 0 };
   state.events.forEach(e => { counts[e.status] = (counts[e.status] || 0) + 1; });
   const buffered = state.events.filter(e => e.arrivedDuringSpeech && (e.status === 'pending' || e.status === 'selected')).length;
-  el('statGrid').innerHTML = `<div class="stat"><b>${counts.pending}</b><span>待处理候选</span></div><div class="stat"><b>${buffered}</b><span>回复期间暂存/排队</span></div><div class="stat"><b>${state.replies.length}</b><span>已产生回复</span></div><div class="stat"><b>${state.queue.length}</b><span>发射队列条数</span></div>`;
-  el('poolHint').textContent = `待处理 ${counts.pending} · 回复期间暂存 ${buffered} · 被忽略 ${counts.ignored} · 待播放 ${counts.scheduled}`;
+  el('statGrid').innerHTML = `<div class="stat"><b>${counts.pending}</b><span>待处理</span></div><div class="stat"><b>${buffered}</b><span title="播报期间收到，仍待处理或已选中的弹幕">播报时收到</span></div><div class="stat"><b>${state.replies.length}</b><span>已生成</span></div><div class="stat"><b>${state.queue.length}</b><span>队列条数</span></div>`;
+  el('poolHint').textContent = `已忽略 ${counts.ignored} · 待播放 ${counts.scheduled}`;
 }
 function renderMonitor() {
   const c = state.config;
@@ -3176,7 +3183,6 @@ function wire() {
   if (el('btnEndShow')) el('btnEndShow').onclick = requestGracefulEnd;
   if (el('btnVoiceUse')) el('btnVoiceUse').onclick = applyVoiceFromPanel;
   if (el('voiceProvider')) el('voiceProvider').onchange = updateVoiceProviderUI;
-  if (el('btnVoiceSaveVolcKey')) el('btnVoiceSaveVolcKey').onclick = saveVolcKeyFromPanel;
   if (el('btnVoiceVolcClone')) el('btnVoiceVolcClone').onclick = cloneVolcVoiceFromPanel;
   if (el('btnVoiceVolcQuery')) el('btnVoiceVolcQuery').onclick = queryVolcVoiceFromPanel;
   if (el('btnGestureRefresh')) el('btnGestureRefresh').onclick = loadGestureLibrary;
@@ -3275,7 +3281,7 @@ function wire() {
         await disconnectVidu(true, null, { reason: 'scenario_import', stopSimulation: true });
       }
       parseAndApplyScenario(true);
-      setScenarioMsg(`已导入外部 JSON 到预设弹幕列表（${f.name}）${normalized ? '；缺少 t 的条目已按 5 秒间隔补齐' : ''}。手动发送请到发射台点“从预设弹幕列表载入发送队列”。`, 'ok');
+      setScenarioMsg(`已导入外部 JSON 到预设弹幕列表（${f.name}）${normalized ? '；缺少 t 的条目已按 5 秒间隔补齐' : ''}。手动发送请到发射台点「载入预设」。`, 'ok');
       addLog(`已导入外部 JSON 到预设弹幕列表：${f.name}。`);
     } catch (e) { setScenarioMsg('导入失败：' + e.message, 'err'); }
     el('fileInput').value = '';
@@ -3480,7 +3486,7 @@ function syncModeDom() {
   if (el('modeNote')) {
     el('modeNote').textContent = isTimeline
       ? '自动发送按预设的时间触发。右侧只显示已到达的弹幕。'
-      : '当前：手动发送。发射台内含 ① 语音输入（最高优先级）、② 手动弹幕、③ 发送队列；「预设弹幕列表」与发射台平级，导入外部 JSON/选题后点“载入到发射台发送队列”。初始发送队列为空，不默认装弹幕。';
+      : '';
   }
 }
 async function setSendMode(mode, reset = true) {
@@ -3506,6 +3512,7 @@ function init() {
     document.body.innerHTML = '<main class="card file-entry"><h1>VIDUS3Demo</h1><p>在项目目录运行 <code>python app/console_server.py --port 8778</code>，再打开<a href="http://127.0.0.1:8778/console.html">本机直播控制台</a>。依赖安装见项目 README。</p></main>';
     return;
   }
+  if (location.origin) el('stopCommand').textContent = 'curl -s -X POST ' + location.origin + '/api/vidu/stop';
   loadStored(); fillEditors();
   state.asrEnabled = false;
   if (el('asrEnabled')) el('asrEnabled').checked = false;
@@ -3515,7 +3522,7 @@ function init() {
   syncModeDom();
   resetSimulation(false, { allowReal: true });
   activateInputTab(initialMode === 'timeline' ? 'preset' : 'emitter');
-  setScenarioMsg('预设弹幕列表沿用浏览器上次保存的脚本；外部 JSON/选题弹幕在本页导入。发射台初始发送队列为空，请先“载入到发射台发送队列”。', 'ok');
+  setScenarioMsg('已保留上次保存的预设。手动发送前，请点「载入发送队列」。', 'ok');
   checkExistingVidu();
   loadAvatarInfo();
   const topic = new URLSearchParams(location.search).get('topic');

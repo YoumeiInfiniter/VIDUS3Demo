@@ -5,57 +5,85 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>服务配置 · VIDUS3Demo</title>
   <style>
-    :root { color-scheme: light; font: 16px/1.55 system-ui, sans-serif; color: #15213a; background: #f3f6fa; }
-    body { margin: 0; }
-    main { max-width: 720px; margin: auto; padding: 28px 20px; }
-    h1 { font-size: 25px; margin: 12px 0 4px; }
-    p { margin: 8px 0; }
-    a { color: #234ec2; }
-    section, aside { background: white; border: 1px solid #dce4f1; border-radius: 10px; padding: 16px; margin: 14px 0; }
-    h2 { font-size: 17px; margin: 0 0 4px; }
-    h2 output { font-size: 13px; font-weight: 400; margin-left: 8px; color: #4b5b74; }
-    label { display: block; margin: 8px 0 4px; font-size: 14px; }
-    .row { display: flex; gap: 8px; }
-    input, button { font: inherit; padding: 7px 11px; border: 1px solid #b6c5df; border-radius: 6px; }
-    input { min-width: 0; flex: 1; }
-    button { background: #2656c6; color: white; cursor: pointer; }
-    button:disabled { opacity: .56; cursor: default; }
-    .help, #message { font-size: 14px; color: #47566e; }
-    #message[data-error="true"] { color: #a02222; }
+    :root { color-scheme:light; font:14px/1.6 Inter,"PingFang SC","MiSans","Microsoft YaHei","Noto Sans SC",system-ui,sans-serif; font-variant-numeric:tabular-nums; color:#191a1c; background:#f5f5f6; --line:#16161614; --blue:#006bce; }
+    * { box-sizing:border-box; }
+    body,h1,h2,p { margin:0; }
+    header { padding:16px 24px; display:flex; align-items:center; gap:12px; background:white; border-bottom:1px solid var(--line); }
+    header a { color:inherit; text-decoration:none; font-weight:600; font-size:16px; display:flex; align-items:center; gap:8px; }
+    header span { color:#696969; }
+    a:hover { color:var(--blue); }
+    .brand { display:flex; align-items:center; justify-content:center; gap:3px; width:32px; height:32px; border-radius:10px; background:#151618; }
+    .brand i { background:white; width:3px; height:12px; border-radius:3px; transform:skewX(-16deg); }
+    .brand i:nth-child(2) { height:20px; background:#82caff; }
+    main { max-width:940px; margin:32px auto; padding:0 24px; }
+    h1 { font-size:24px; font-weight:650; }
+    main>p,aside p { margin-top:8px; color:#616368; }
+    .services, aside { padding:0 24px; background:white; border-radius:16px; }
+    section { display:grid; align-items:center; grid-template-columns:minmax(176px,1fr) minmax(0,1.5fr); gap:24px; padding:24px 0; }
+    section+section { border-top:1px solid var(--line); }
+    h2 { font-size:16px; font-weight:600; }
+    label,.help,output,#message { font-size:13px; color:#606268; }
+    .row { display:flex; gap:8px; align-items:center; }
+    .row:first-child { justify-content:space-between; margin-bottom:8px; }
+    input,button { padding:8px 12px; font:inherit; border-radius:9px; border:1px solid var(--line); }
+    input { background:#f6f6f7; flex:1; min-width:0; }
+    button { background:var(--blue); color:white; cursor:pointer; }
+    button:disabled { background:#eee; color:#777; cursor:default; }
+    button:enabled:hover { background:#0059ac; }
+    :focus-visible { outline:2px solid var(--blue); outline-offset:2px; }
+    #message { min-height:22px; margin:8px 0; }
+    #message[data-error=true] { color:#b53d37; }
+    output[data-configured=true] { color:#217451; }
+    aside { margin-top:16px; padding:20px 24px; }
+    #environment { color:#343538; font-size:14px; }
+    @media(max-width:680px) {
+      main { margin:16px auto; padding:0 16px; }
+      section { grid-template-columns:minmax(0,1fr); padding:16px 0; gap:8px; }
+      .services { padding:0 16px; }
+      header,aside { padding:16px; }
+    }
   </style>
 </head>
 <body>
+  <header><a href="/console.html"><span class="brand" aria-hidden="true"><i></i><i></i><i></i></span>直播控制台</a><span>/</span>服务配置</header>
   <main>
-    <a href="/console.html">返回直播控制台</a>
     <h1>服务配置</h1>
-    <p class="help">密钥保存到本机用户目录。页面只显示配置状态。保存时不发起云服务请求。</p>
+    <p>密钥保存在本机用户目录。保存只更新本机文件，服务权限在实际使用时验证。</p>
     <p id="message" role="status">正在读取本机配置…</p>
-
-    <section data-service="vidu">
-      <h2>Vidu S3-Avatar <output></output></h2>
-      <label for="vidu">Vidu API Key</label>
-      <div class="row"><input id="vidu" type="password" autocomplete="off" maxlength="1024"><button type="button" disabled>保存</button></div>
-    </section>
-    <section data-service="deepseek">
-      <h2>DeepSeek · 台词 <output></output></h2>
-      <label for="deepseek">DeepSeek API Key</label>
-      <div class="row"><input id="deepseek" type="password" autocomplete="off" maxlength="1024"><button type="button" disabled>保存</button></div>
-    </section>
-    <section data-service="dashscope">
-      <h2>阿里云百炼 · Qwen TTS / ASR <output></output></h2>
-      <label for="dashscope">DashScope API Key</label>
-      <div class="row"><input id="dashscope" type="password" autocomplete="off" maxlength="1024"><button type="button" disabled>保存</button></div>
-    </section>
-    <section data-service="volc">
-      <h2>火山引擎 · 可选豆包 TTS <output></output></h2>
-      <p class="help">启用豆包时，还需在控制台的「音色」页选择音色。</p>
-      <label for="volc">豆包语音 API Key</label>
-      <div class="row"><input id="volc" type="password" autocomplete="off" maxlength="1024"><button type="button" disabled>保存</button></div>
-    </section>
+    <div class="services">
+      <section data-service="vidu">
+        <div><h2>Vidu S3-Avatar</h2><p class="help">实时画面、动作和 RTC 房间</p></div>
+        <div>
+          <div class="row"><label for="vidu">Vidu API Key</label><output></output></div>
+          <div class="row"><input id="vidu" type="password" autocomplete="off" placeholder="输入密钥" maxlength="1024"><button type="button" aria-label="保存Vidu密钥" disabled>保存</button></div>
+        </div>
+      </section>
+      <section data-service="deepseek">
+        <div><h2>DeepSeek</h2><p class="help">大语言模型生成台词和动作建议</p></div>
+        <div>
+          <div class="row"><label for="deepseek">DeepSeek API Key</label><output></output></div>
+          <div class="row"><input id="deepseek" type="password" autocomplete="off" placeholder="输入密钥" maxlength="1024"><button type="button" aria-label="保存DeepSeek密钥" disabled>保存</button></div>
+        </div>
+      </section>
+      <section data-service="dashscope">
+        <div><h2>阿里云百炼</h2><p class="help">Qwen 语音合成与麦克风转写</p></div>
+        <div>
+          <div class="row"><label for="dashscope">DashScope API Key</label><output></output></div>
+          <div class="row"><input id="dashscope" type="password" autocomplete="off" placeholder="输入密钥" maxlength="1024"><button type="button" aria-label="保存DashScope密钥" disabled>保存</button></div>
+        </div>
+      </section>
+      <section data-service="volc">
+        <div><h2>火山引擎 · 可选</h2><p class="help">豆包语音合成，音色在后台管理中选择</p></div>
+        <div>
+          <div class="row"><label for="volc">豆包语音 API Key</label><output></output></div>
+          <div class="row"><input id="volc" type="password" autocomplete="off" placeholder="输入密钥" maxlength="1024"><button type="button" aria-label="保存豆包语音密钥" disabled>保存</button></div>
+        </div>
+      </section>
+    </div>
     <aside>
-      <h2>RTC 和本机工具</h2>
-      <p>开场后浏览器使用 Vidu 返回的 RTC 入房凭证。控制台连接前会检查阿里云 RTC SDK。</p>
-      <p class="help" id="environment"></p>
+      <h2>本机环境</h2>
+      <p id="environment"></p>
+      <p class="help">开场时由 Vidu 返回 RTC 入房凭证，直播控制台会检查浏览器和 RTC SDK。</p>
     </aside>
   </main>
   <script>
@@ -93,6 +121,7 @@
         const disabled = saving || !currentSettings.editable || fromEnvironment;
         section.querySelector('input').disabled = disabled;
         section.querySelector('button').disabled = disabled;
+        section.querySelector('output').dataset.configured = String(currentSettings.keys[service]);
         section.querySelector('output').textContent = fromEnvironment
           ? '使用环境变量'
           : (currentSettings.keys[service] ? '已保存' : '未配置');
@@ -111,7 +140,7 @@
       try {
         currentSettings = await requestSettings();
         renderSettings();
-        showMessage(currentSettings.editable ? '请选择要保存或更换的密钥。' : '当前有会话正在连接、运行或停止。结束后刷新本页即可修改。');
+        showMessage(currentSettings.editable ? '按服务分别保存，已保存的密钥不会回显。' : '当前有会话正在连接、运行或停止。结束后刷新本页即可修改。');
       } catch (error) {
         showMessage(error.message, true);
       }
