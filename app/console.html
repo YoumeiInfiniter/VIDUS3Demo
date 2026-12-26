@@ -60,10 +60,21 @@
   .state-paused,.paid.pill,.notice.warn { color:var(--warn); background:var(--warnbg); }
   .state-ended,.st-failed,.st-ended { color:var(--red); background:var(--redbg); }
   .st-selected,.voice-pill { background:var(--soft); color:var(--blue); }
-  .layout { max-width:1920px; margin:auto; display:grid; align-items:start; grid-template-columns:minmax(304px,1fr) minmax(0,1.7fr) minmax(304px,1fr); gap:16px; padding:24px; }
-  .card { padding:20px; background:var(--card); border-radius:16px; overflow-wrap:anywhere; }
-  .card + .card { margin-top:16px; }
-  .mode-switch { display:grid; grid-template-columns:1fr 1fr; background:#f1f1f2; gap:4px; padding:4px; border-radius:12px; margin:16px 0 8px; }
+  .layout { display:grid; grid-template-columns:clamp(260px,21vw,320px) minmax(0,1fr) clamp(280px,23vw,380px); gap:12px; padding:12px; }
+  .card { padding:16px; background:var(--card); border-radius:16px; overflow-wrap:anywhere; }
+  .col-left,.col-right { min-height:0; overflow:auto; overscroll-behavior-y:contain; scrollbar-width:thin; }
+  .col-left { border-radius:16px; }
+  .emit { min-height:100%; }
+  .col-center { min-height:0; }
+  .stage-card { display:flex; flex-direction:column; height:100%; padding:12px; }
+  .col-right { display:flex; flex-direction:column; gap:12px; }
+  .reply-panel { flex:none; padding-bottom:12px; }
+  .feed-panel { flex:1 0 245px; display:flex; flex-direction:column; min-height:245px; }
+  .history { margin-top:12px; border-top:1px solid var(--line); }
+  .history summary { cursor:pointer; padding-top:10px; font-size:13px; font-weight:550; }
+  .history summary span { float:right; font-weight:400; }
+  .reply-source { color:var(--blue); font-size:12px; margin:4px 0; white-space:pre-wrap; }
+  .mode-switch { display:grid; grid-template-columns:1fr 1fr; background:#f1f1f2; gap:4px; padding:4px; border-radius:12px; margin:12px 0 6px; }
   .mode-btn { background:transparent; color:var(--muted); }
   .mode-btn.active { background:#fff; color:var(--text); box-shadow:0 1px 3px #00000012; }
   .tabs { margin-bottom:16px; }
@@ -74,14 +85,18 @@
   .tabs[data-group=input] .tab.active { color:var(--blue); border-color:currentColor; }
   .mode-note { margin-bottom:8px; }
   .mode-note:empty,.msg:empty,.queue-preview:empty { display:none; }
-  .input-section + .input-section { margin-top:16px; padding-top:16px; border-top:1px solid var(--line); }
+  .input-section + .input-section { margin-top:12px; padding-top:12px; border-top:1px solid var(--line); }
   .input-section > * + *, .queue-preview, .msg { margin-top:8px; }
   .mini-grid { display:grid; gap:8px; grid-template-columns:minmax(0,1fr) 76px 72px; }
   .mini-grid label { color:var(--muted); font-size:12px; }
   .mini-grid input,.mini-grid select { display:block; width:100%; margin-top:4px; color:var(--text); height:38px; }
   .row .stretch { flex:1; min-width:0; }
   #manualText { flex:1; min-width:0; }
-  .ptt-btn { width:100%; min-height:40px; user-select:none; touch-action:none; }
+  .mic-row { display:flex; align-items:center; gap:10px; }
+  .mic-copy { flex:1; min-width:0; }
+  .mic-copy .hint { margin-top:2px; }
+  .ptt-btn { flex:none; width:42px; height:42px; border-radius:50%; padding:0; user-select:none; -webkit-user-select:none; touch-action:none; }
+  .ptt-btn .icon { width:22px; height:22px; pointer-events:none; }
   .ptt-btn.recording { color:var(--red); background:var(--redbg); }
   .ptt-btn:enabled:not(.recording) { background:var(--soft); color:var(--blue); }
   .mic-tools { font-size:12px; color:var(--muted); }
@@ -93,8 +108,8 @@
   .quick-add { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:8px; margin-top:8px; }
   #addText { grid-column:span 2; }
   .editor { min-height:260px; font:12px/1.5 ui-monospace,monospace; }
-  .vidu-stage { height:clamp(280px,44vh,680px); border-radius:12px; display:grid; place-items:center; overflow:hidden; background:#17181b; color:#f9f9fa; margin:16px 0; position:relative; }
-  #remoteVideo { width:100%; height:100%; position:absolute; inset:0; object-fit:contain; background:#101012; display:none; }
+  .vidu-stage { flex:1; min-height:0; border-radius:12px; display:grid; place-items:center; overflow:hidden; background:#17181b; color:#f9f9fa; margin:10px 0; position:relative; }
+  #remoteVideo { width:100%; height:100%; position:absolute; inset:0; object-fit:contain!important; background:#101012; display:none; }
   .vidu-empty { text-align:center; padding:16px; }
   .vidu-empty .icon { width:44px; height:44px; color:#a6abb4; }
   .vidu-empty b { display:block; font-size:16px; margin:16px auto 4px; }
@@ -103,23 +118,21 @@
   #btnViduAbandon:disabled,#btnViduVerify:disabled { display:none; }
   #viduInfo { line-height:1.65; }
   .focus-card,.notice,.lockbar { margin-top:8px; background:var(--field); padding:12px; border-radius:10px; font-size:13px; line-height:1.65; }
-  .focus-card { margin-top:16px; }
+  .focus-card { margin-top:10px; max-height:clamp(130px,24dvh,320px); overflow:auto; scrollbar-width:thin; }
   .focus-title { font-weight:600; }
   .focus-label { margin-bottom:4px; }
   .focus-text,.reply-text { white-space:pre-wrap; }
   .focus-card.paid .focus-label { color:var(--warn); }
   .focus-card.voice .focus-label { color:var(--blue); }
   .idlebox { margin-top:8px; }
-  .reply-list { max-height:280px; overflow:auto; margin-top:8px; }
+  .reply-list { max-height:clamp(108px,19dvh,260px); overflow:auto; margin-top:8px; }
   .reply-item { padding:8px 0; border-top:1px solid var(--line); font-size:13px; }
   .reply-head { margin-bottom:4px; }
-  .col-right { position:sticky; top:88px; height:calc(100dvh - 112px); min-height:440px; display:flex; flex-direction:column; }
-  .col-right > .card:first-child { flex:1; min-height:0; display:flex; flex-direction:column; }
-  .statgrid { display:grid; grid-template-columns:repeat(4,1fr); padding:16px 0; border-bottom:1px solid var(--line); }
+  .statgrid { display:grid; grid-template-columns:repeat(4,1fr); padding:10px 0; border-bottom:1px solid var(--line); }
   .stat { text-align:center; }
   .stat + .stat { border-left:1px solid var(--line); }
   .stat b { display:block; font-size:21px; font-weight:550; }
-  .event-list { overflow:auto; flex:1; min-height:0; }
+  .event-list { overflow:auto; flex:1; min-height:100px; scrollbar-width:thin; }
   .empty-list { display:grid; height:100%; justify-items:center; align-content:center; gap:8px; color:var(--muted); font-size:13px; }
   .empty-list .icon { width:32px; height:32px; color:#989a9d; }
   .event-row { padding:12px 8px; display:grid; grid-template-columns:auto minmax(0,1fr) auto; gap:4px 8px; align-items:center; border-bottom:1px solid var(--line); }
@@ -153,29 +166,48 @@
   .avatar-preview { width:150px; height:200px; border-radius:12px; background:#18191a; object-fit:contain; }
   .avatar-info { flex:1; min-width:min(220px,100%); }
   .avatar-actions { margin:16px 0; }
-  .footer,.file-entry { padding:0 24px 24px; margin:auto; max-width:1920px; }
+  .file-entry { padding:24px; }
+  .footer { padding:0 16px 12px; }
   .footer summary { cursor:pointer; }
-  .file-entry { margin:48px auto; width:min(90%,650px); padding:24px; }
+  .footer p { margin-top:6px; }
+  #logPanel > summary { padding:12px 16px; }
+  @media(min-width:981px), (min-width:721px) and (min-height:740px) {
+    body:has(> .layout) { height:100vh; height:100dvh; display:flex; flex-direction:column; overflow:hidden; }
+    .topbar { flex:none; }
+    .layout { flex:1; min-height:0; grid-template-rows:minmax(0,1fr); }
+    #viduInfo { max-height:18dvh; overflow:auto; }
+    .stage-card { overflow:auto; }
+    .vidu-stage { min-height:140px; }
+  }
   @media(max-width:1250px) {
-    .layout { padding:16px; gap:12px; grid-template-columns:minmax(288px,1fr) minmax(0,1.4fr) minmax(288px,1fr); }
-    .card { padding:16px; }
-    .topbar { padding:12px 16px; gap:8px; }
+    .layout { padding:8px; gap:8px; }
+    .card:not(.collapse) { padding:12px; }
+    .col-right { gap:8px; }
+    .topbar { padding:10px 12px; gap:8px; }
     #nextHint { display:none; }
-    .col-right { top:80px; height:calc(100dvh - 96px); }
+    .stat span { font-size:11px; }
+    .actions { gap:6px; }
+    .actions button { padding:8px; }
   }
   @media(max-width:980px) {
-    .layout { grid-template-columns:minmax(288px,1fr) minmax(0,1.45fr); }
-    .col-left { grid-row:1/span 2; }
-    .col-right { position:static; height:460px; min-height:0; }
+    .layout { grid-template-columns:repeat(2,minmax(0,1fr)); }
+    .col-center { grid-column:1/-1; grid-row:1; }
+    .vidu-stage { flex:none; height:clamp(260px,44dvh,640px); }
+    .col-left,.col-right { overflow:visible; }
+    .feed-panel { flex:auto; height:440px; }
     .topbar { flex-wrap:wrap; }
     .title { font-size:15px; }
     .clockbox { order:1; }
     .session-tools { order:2; }
   }
+  @media(min-width:721px) and (max-width:980px) and (min-height:740px) {
+    .layout { grid-template-rows:54% minmax(0,1fr); }
+    .col-left,.col-right { overflow:auto; }
+    .vidu-stage { flex:1; height:auto; min-height:0; }
+    .feed-panel { flex:1 0 245px; height:auto; }
+  }
   @media(max-width:720px) {
-    .layout { grid-template-columns:minmax(0,1fr); gap:16px; }
-    .col-left { grid-row:auto; }
-    .col-center { order:-1; }
+    .layout { grid-template-columns:minmax(0,1fr); }
     .topbar { padding:8px 12px; gap:8px; }
     .clockbox { margin:0; }
     .session-tools { padding:0; border:0; margin-left:auto; gap:4px; }
@@ -189,7 +221,7 @@
     .admin .collapse-body > .tabs { flex-direction:row; position:static; gap:4px; }
     .admin .tab { font-size:13px; padding:8px; }
     #configMsg { margin-bottom:8px; }
-    .vidu-stage { height:clamp(220px,36vh,380px); }
+    .vidu-stage { height:clamp(220px,48dvh,540px); }
     .clock { font-size:12px; }
   }
 </style>
@@ -217,7 +249,7 @@
 </header>
 
 <div class="layout">
-  <!-- 左：弹幕输入（一个模块，三个页签） -->
+  <!-- 左：弹幕、语音和发送队列 -->
   <div class="col-left">
     <div class="card emit">
       <div class="row between">
@@ -249,14 +281,21 @@
           <div class="msg" id="manualMsg" role="status"></div>
         </section>
         <section class="input-section">
-          <div class="row between">
-            <h3 title="① 语音输入 · 本地主人（最高优先级）">现场语音</h3>
-            <label class="row hint"><input type="checkbox" id="asrEnabled">启用 ASR 转写</label>
+          <div class="mic-row">
+            <button id="btnVoice" class="ptt-btn" aria-label="按住说话" aria-describedby="voiceTip" disabled>
+              <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 10v2a7 7 0 0 0 14 0v-2M12 19v3m-3 0h6"/></svg>
+            </button>
+            <div class="mic-copy">
+              <div class="row between">
+                <h3 id="micLabel" title="① 语音输入 · 本地主人（最高优先级）">按住说话</h3>
+                <label class="row hint"><input type="checkbox" id="asrEnabled">ASR 转写</label>
+              </div>
+              <p class="hint" id="voiceTip">录音上传阿里云，可能计费。</p>
+            </div>
           </div>
-          <p class="hint">开启后，麦克风录音会上传到阿里云并可能计费。普通插话下一轮优先回应，说“停下”可打断。</p>
-          <button id="btnVoice" class="ptt-btn" disabled>按住说话</button>
           <details class="mic-tools">
             <summary>测试麦克风与语音优先级</summary>
+            <p>普通插话下一轮优先回应，说“停下”可打断。</p>
             <div class="row" style="margin-top:8px">
               <input id="voiceStubText" class="stretch" placeholder="用文字模拟插话" aria-label="模拟语音内容">
               <button id="btnVoiceStub">模拟插话</button>
@@ -313,9 +352,9 @@
     </div>
   </div>
 
-  <!-- 中：实时弹幕流 + 焦点 + 回复 -->
+  <!-- 中：保持画面与连接控件可见 -->
   <div class="col-center">
-    <div class="card server-only">
+    <div class="card stage-card server-only">
       <div class="row between">
         <h2>数字人画面</h2>
         <span class="pill st-scheduled" id="viduStatus">未连接 · 预演模式</span>
@@ -337,7 +376,11 @@
       </div>
       <div class="hint" id="viduInfo">未连接时仅本地预演。连接后使用真实 DeepSeek 台词 + 语音合成 + Vidu 组件版（约 1 积分/秒）；暂停不等于断开仍计费；停止/超时/失联会发起终止，但必须核对原 live_id 确认 ended，未确认会锁定新场。</div>
     </div>
-    <div class="card">
+  </div>
+
+  <!-- 右：当前回复、历史与实时弹幕 -->
+  <div class="col-right">
+    <div class="card reply-panel">
       <div class="row between">
         <h2>主播回复</h2>
         <span class="hint" id="speakingHint">空闲</span>
@@ -347,17 +390,12 @@
         <div class="focus-title">未开始</div>
         <div class="focus-text hint">点击顶部「开始」，预设弹幕会按时间流入；点击「暂停/继续/停止」控制节奏。未连接数字人时只跑本地预演，不调用 DeepSeek / Qwen TTS / Vidu；连接真实会话后按实际用量计费，暂停仍计费。</div>
       </div>
-      <div style="margin-top:12px">
-        <div class="row between"><h2>回复记录</h2><span class="hint" id="replyCountHint"></span></div>
+      <details class="history">
+        <summary>回复记录<span class="hint" id="replyCountHint"></span></summary>
         <div class="reply-list" id="replyList"><div class="hint">还没有回复。</div></div>
-      </div>
+      </details>
     </div>
-
-  </div>
-
-  <!-- 右：后台管理 / 日志（默认收起，减少干扰） -->
-  <div class="col-right">
-    <div class="card">
+    <div class="card feed-panel">
       <div class="row between">
         <h2>实时弹幕</h2>
         <div class="row"><span class="hint" id="poolHint"></span></div>
@@ -368,11 +406,16 @@
 
     <details class="card collapse" id="logPanel">
       <summary>
-        <span class="summary-title">运行事件日志</span>
+        <span class="summary-title">运行日志与紧急停止</span>
         <span class="summary-meta"><span class="summary-caret"></span></span>
       </summary>
       <div class="collapse-body">
         <div class="log" id="eventLog"></div>
+        <details class="footer">
+          <summary>计费与紧急停止</summary>
+          <p>暂停不等于断开，真实会话仍按秒计费。关闭页面只会尽力发送挂断请求，必须核对原 live_id 为 ended，未确认会锁定新场。转写、模型和语音合成另行计费。</p>
+          <p>本机紧急停止命令 <code id="stopCommand">curl -s -X POST http://127.0.0.1:8778/api/vidu/stop</code></p>
+        </details>
       </div>
     </details>
   </div>
@@ -606,11 +649,6 @@
     </div>
   </div>
 </div>
-<details class="footer">
-  <summary>计费与紧急停止</summary>
-  <p>暂停不等于断开，真实会话仍按秒计费。关闭页面只会尽力发送挂断请求，必须核对原 live_id 为 ended，未确认会锁定新场。转写、模型和语音合成另行计费。</p>
-  <p>本机紧急停止命令 <code id="stopCommand">curl -s -X POST http://127.0.0.1:8778/api/vidu/stop</code></p>
-</details>
 
 <script>
 const IDLE_MOTIONS = [
@@ -1240,7 +1278,7 @@ function startSpeaking(focus, reply, reason) {
   state.focus = focus;
   state.idleSince = null; state.nextIdleAt = null; state.idleActionIdx = 0; state.idleActionShown = null; state.idleMicroAt = 0;
   state.turn += 1;
-  state.replies.push({ turn: state.turn, t: state.clock, kind: focus.kind, reason, text, duration });
+  state.replies.push({ turn: state.turn, t: state.clock, kind: focus.kind, source: focusSource(focus), reason, text, duration });
   state.speaking.focusIds.forEach(id => { const e = state.events.find(x => x.id === id); if (e) e.status = 'selected'; });
   addLog(`第 ${state.turn} 轮选中焦点（${focus.kind}）：${focus.reason}`);
   renderAll();
@@ -1541,7 +1579,7 @@ async function startPtt(e) {
   if (ptt.phase !== 'idle' || ptt.want || ptt.recording) return;
   if (state.gracefulEnd || state.endingCompleted) { setVoiceMsg('直播正在收尾/已结束：不再接收语音输入。', 'err'); return; }
   if (state.mode !== 'running') { setVoiceMsg('请先点击顶部「开始」再按住说话。', 'err'); return; }
-  if (!state.asrEnabled) { setVoiceMsg('真实 ASR 默认关闭：请先勾选“启用真实 ASR 转写”，或使用下方占位文本测试语音优先级。', 'err'); return; }
+  if (!state.asrEnabled) { setVoiceMsg('真实 ASR 默认关闭：请先勾选“ASR 转写”，或使用下方占位文本测试语音优先级。', 'err'); return; }
   if (state.viduConnecting || state.viduStopping) { setVoiceMsg('真实会话连接/停止处理中，请稍候。', 'err'); return; }
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || typeof MediaRecorder === 'undefined') {
     setVoiceMsg('当前浏览器不支持录音 API；可先用下方占位框测试。', 'err'); return;
@@ -1611,7 +1649,7 @@ async function startPtt(e) {
     ptt.maxTimer = setTimeout(() => { if (ptt.token === token && ptt.phase === 'recording') { setVoiceMsg('单次录音最长 20 秒，已自动停止。', 'err'); stopPtt(); } }, PTT_MAX_MS);
     ptt.recording = true; ptt.want = false; ptt.phase = 'recording';
     const b = el('btnVoice');
-    if (b) { b.classList.add('recording'); b.textContent = '松开结束（正在听…）'; }
+    if (b) b.classList.add('recording');
     setVoiceMsg('正在录音（仅麦克风）… 松开结束。', 'ok');
     renderEmitter();
   } catch (err) {
@@ -1628,7 +1666,7 @@ function stopPtt() {
     ptt.recording = false;
     ptt.phase = 'stopping';
     const b = el('btnVoice');
-    if (b) { b.classList.remove('recording'); b.textContent = '松开结束，转写中…'; }
+    if (b) b.classList.remove('recording');
     try { ptt.recorder.stop(); } catch (e) { ptt.phase = 'idle'; renderEmitter(); }
   } else if (ptt.phase === 'requesting') {
     cancelPtt('released_before_mic');
@@ -1729,11 +1767,12 @@ function renderEmitter() {
     const busy = state.voiceBusy || ptt.phase === 'transcribing' || ptt.phase === 'stopping';
     b.disabled = state.mode !== 'running' || busy || !!state.gracefulEnd || state.endingCompleted;
     b.classList.toggle('recording', ptt.phase === 'recording');
-    if (ptt.phase === 'recording') b.textContent = '松开结束（正在听…）';
-    else if (ptt.phase === 'requesting') b.textContent = '正在请求麦克风…';
-    else if (busy) b.textContent = '转写中…';
-    else if (state.mode !== 'running') b.textContent = '按住说话（请先开始）';
-    else b.textContent = state.asrEnabled ? '按住说话（松开结束）' : '按住说话（默认关闭 ASR）';
+    const label = ptt.phase === 'recording' ? '松开结束' : ptt.phase === 'requesting' ? '请求权限中' : busy ? '转写中…' : '按住说话';
+    el('micLabel').textContent = label;
+    b.title = label === '按住说话'
+      ? (state.mode !== 'running' ? '请先开始' : state.asrEnabled ? '按住说话，松开结束' : '请先启用 ASR 转写')
+      : label;
+    b.setAttribute('aria-label', label);
   }
 }
 function idleTopicSettings() {
@@ -2211,7 +2250,7 @@ function finishRealTurn(focus, data, token) {
   state.lastTurnId = turnId;
   state.currentTurnId = turnId;
   state.replies.push({
-    turn: state.turn, t: state.clock, kind: focus.kind, reason: focus.reason,
+    turn: state.turn, t: state.clock, kind: focus.kind, source: focusSource(focus), reason: focus.reason,
     text, duration, real: true, action: data.action, emotion: data.emotion,
     song: false, songRequested, songAvailable, timings: data.timings,
   });
@@ -2320,10 +2359,10 @@ function renderViduInfo() {
     const hasLimit = state.viduMaxSeconds > 0;
     const remain = hasLimit ? Math.max(0, state.viduMaxSeconds - elapsed) : 0;
     const stage = state.rtcStage === 'frame' ? '画面已到' : (state.rtcStage === 'subscribed' ? '已订阅，等待首帧' : '已入房，等待画面');
-    const pauseNote = state.mode === 'paused' ? ` | 已暂停但 Vidu 仍在计费（已打断当前轮，暂停超 20 秒会发起终止；仍需核对 ended）` : '';
+    const pauseNote = state.mode === 'paused' ? ' · 暂停仍计费，满 20 秒将请求挂断' : '';
     setViduStatus(`已连接 · ${stage} · ${elapsed.toFixed(0)}s`, 'st-selected');
     const limitNote = hasLimit ? `最长 ${state.viduMaxSeconds}s，剩余约 ${remain.toFixed(0)} 秒` : '不限时（手动停止）';
-    el('viduInfo').textContent = `DeepSeek 台词 + 语音合成 + Vidu 组件版 | live_id ${state.viduLiveId || '—'} | 已运行约 ${elapsed.toFixed(0)} 秒（约 ${elapsed.toFixed(0)} 积分估算，实际以控制台为准）| ${limitNote} | ${stage}${pauseNote} | 停止或切换发送模式会挂断，须核对 ended| ${state.serverVersion || FRONTEND_VERSION}`;
+    el('viduInfo').textContent = `${limitNote} · 预估 ${elapsed.toFixed(0)} 积分（以控制台为准）${pauseNote} · live_id ${state.viduLiveId || '—'}。停止或切换发送模式会挂断，请核对 ended。`;
     if (state.viduJoined && soundBtn && el('remoteVideo') && el('remoteVideo').style.display !== 'none') soundBtn.disabled = !!el('remoteVideo').muted ? false : soundBtn.disabled;
   } else if (state.viduConnecting) {
     badge.textContent = '连接中';
@@ -3024,38 +3063,35 @@ function renderEventList() {
   }).join('');
   if (canScroll && stickBottom) list.scrollTop = list.scrollHeight;
 }
+function focusSource(focus) {
+  if (!focus) return '';
+  if (focus.kind === 'opening') return '开场白';
+  if (focus.kind === 'closing') return '下播告别';
+  if (focus.kind === 'idle_topic') return focus.direction ? '主动话题 · ' + focus.direction : '主动话题';
+  return focus.events.map(e => {
+    const tag = e.kind === 'paid' ? '（付费）' : e.kind === 'voice' ? '（语音）' : '';
+    return e.speaker + tag + '：' + e.text;
+  }).join('\n');
+}
 function renderFocus() {
   const card = el('focusCard');
-  if (state.thinking) {
+  card.title = (state.thinking || state.speaking) && state.focus ? state.focus.reason : '';
+  if (state.thinking || state.speaking) {
     const f = state.focus;
-    const voice = f && f.kind === 'voice';
-    const paid = f && f.kind === 'paid';
-    card.className = 'focus-card ' + (voice ? 'voice' : paid ? 'paid' : '');
-    const summary = f ? (f.kind === 'opening' ? '开场白：主题与目前主线介绍' : f.events.map(e => `${e.speaker}${e.kind === 'paid' ? '（付费）' : e.kind === 'voice' ? '（语音）' : ''}：${e.text}`).join('；')) : '';
-    card.innerHTML = `<div class="focus-label">真实模型生成中 · DeepSeek → TTS → Vidu</div>
-      <div class="focus-title">${esc(f ? f.reason : '正在处理焦点…')}</div>
-      <div class="focus-text"><b>焦点：</b>${esc(summary)}</div>
-      <div class="focus-text hint" style="margin-top:5px">正在生成台词并合成语音，完成后自动送入 Vidu 播放；新弹幕进入候选队列。</div>`;
-    el('speakingHint').textContent = '生成/合成中';
-    return;
-  }
-  if (state.speaking) {
-    const f = state.focus;
-    const paid = f && f.kind === 'paid';
-    const voice = f && f.kind === 'voice';
-    card.className = 'focus-card ' + (voice ? 'voice' : paid ? 'paid' : '');
-    const summary = f.kind === 'opening' ? '开场白：向观众介绍当前节目主题与主线' : f.events.map(e => `${e.speaker}${e.kind === 'paid' ? '（付费）' : ''}：${e.text}`).join('；');
-    const srcTag = state.speaking.real ? '真实回复（DeepSeek + 语音合成）' : '预演回复（非实时模型）';
-    const timeLabel = state.speaking.real ? '播放中（后端确认发完立即切下一条）' : `剩余约 ${Math.max(0, state.speaking.end - state.clock).toFixed(1)}s`;
-    card.innerHTML = `<div class="focus-label">当前焦点 · ${voice ? '本地主人语音（最高优先级）' : paid ? '付费留言优先于普通弹幕' : (f.kind === 'opening' ? '开场白' : (f.kind === 'merged' ? '相似/重复弹幕合并' : '普通弹幕'))} · ${timeLabel}</div>
-      <div class="focus-title">${esc(f.reason)}</div>
-      <div class="focus-text"><b>弹幕：</b>${esc(summary)}</div>
-      <div class="focus-text" style="margin-top:6px"><b>${srcTag}：</b>${esc(state.speaking.reply)}</div>`;
-    el('speakingHint').textContent = `正在回复第 ${state.turn} 轮`;
+    const source = esc(focusSource(f));
+    card.className = 'focus-card ' + (f && ['voice','paid'].includes(f.kind) ? f.kind : '');
+    const label = f && f.kind === 'merged' ? '合并回复' : '主播';
+    const message = state.thinking ? '正在生成台词和语音…' : state.speaking.reply;
+    const status = state.thinking ? '生成中' : state.speaking.real ? '播放中'
+      : `预演 · 剩余 ${Math.max(0, state.speaking.end - state.clock).toFixed(1)}s`;
+    card.innerHTML = `<div class="focus-label">第 ${state.turn + (state.thinking ? 1 : 0)} 轮 · ${status}</div>
+      <div class="reply-source">${source}</div>
+      <div class="focus-text"><b>${label}</b>　${esc(message)}</div>`;
+    el('speakingHint').textContent = state.thinking ? '生成中' : '正在回复';
   } else if ((state.failedTasks && state.failedTasks.length) || (state.realError && state.failedFocus)) {
     const task = state.failedTasks && state.failedTasks.length ? state.failedTasks[state.failedTasks.length - 1] : { focus: state.failedFocus, error: state.realError };
     const f = task.focus;
-    const summary = f.events.map(e => `${e.speaker}${e.kind === 'paid' ? '（付费）' : e.kind === 'voice' ? '（语音）' : ''}：${e.text}`).join('；');
+    const summary = focusSource(f);
     card.className = 'focus-card ' + (f.kind === 'voice' ? 'voice' : f.kind === 'paid' ? 'paid' : '');
     const extra = state.failedTasks && state.failedTasks.length > 1 ? ` <span class="hint">另有 ${state.failedTasks.length - 1} 条失败待办保留</span>` : '';
     card.innerHTML = `<div class="focus-label">真实回复失败（按事件保留待办；重试前复核会话/有效期/未播）</div>
@@ -3070,37 +3106,39 @@ function renderFocus() {
     if (state.mode === 'running') {
       if (state.idleSince !== null) {
         const nextIn = state.nextIdleAt === null ? 0 : Math.max(0, state.nextIdleAt - state.clock);
-        const idleTitle = state.realMode ? '真实会话待机（Vidu idle_motion）' : '待机预演（本地占位）';
-        const idleHint = state.realMode
-          ? '真实会话中 Vidu 仍在按秒计费，idle_motion 由真实会话执行；停止后请核对原 live_id 是否为 ended。'
-          : '未连接真实会话：这里仅本地文字预演，不调用 DeepSeek/Qwen TTS/Vidu、不消耗额度；连接真实会话后由 idle_motion 执行这些动作。';
+        const idleTitle = state.realMode ? '真实会话待机，仍在计费' : '本地预演';
         const idleCfg = idleTopicSettings();
-        const nextTopic = idleCfg.topics.length ? idleCfg.topics[state.idleTopicIndex % idleCfg.topics.length] : (state.realMode ? '由 Agent 结合当前主题联想' : '主题相关话题');
-        const autoHint = idleCfg.enabled ? ` · 距自启话题约 ${nextIn.toFixed(1)}s（方向：${esc(nextTopic)}）` : ' · 冷场自启已关闭';
-        idleHtml = `<div class="idlebox"><b>${idleTitle}：</b>当前没有要接的弹幕，数字人正在自己待机。<br>当前小动作：${esc(state.idleActionShown || '等待进入静默动作…')}${autoHint}<br><span class="hint">${idleHint}</span></div>`;
+        const nextTopic = idleCfg.topics[state.idleTopicIndex % idleCfg.topics.length] || '结合当前主题';
+        const autoHint = idleCfg.enabled ? `${nextIn.toFixed(1)} 秒后主动聊 · ${esc(nextTopic)}` : '已关闭主动话题';
+        idleHtml = `<div class="idlebox hint">${idleTitle} · ${esc(state.idleActionShown || '等待动作')}<br>${autoHint}</div>`;
       } else {
-        idleHtml = `<div class="idlebox">等待新弹幕 / 焦点；如果一段时间没有输入，将进入待机动作${state.realMode ? '（真实会话仍按秒计费）' : '预演'}。</div>`;
+        idleHtml = `<div class="hint">${state.realMode ? '真实会话仍按秒计费' : '本地预演'}</div>`;
       }
     }
     const pausedTitle = state.realMode ? '已暂停（真实会话仍按秒计费，继续或停止后需核对 ended）' : '已暂停，弹幕流和下一轮选择冻结中';
+    const latest = state.replies[state.replies.length - 1];
     const idleFocusHint = state.mode === 'idle'
-      ? (state.realMode
-        ? '真实会话已连接：DeepSeek/TTS/Vidu 按实际调用与时长计费；暂停仍计费；停止或超时后会核对原 live_id 是否为 ended。'
-        : '点击「开始」可在本地预演弹幕调度。需要实时音画时，请先连接数字人。')
-      : '付费弹幕优先；普通弹幕排队，超过 120 秒过期；相似/重复弹幕合并成一个焦点。';
-    card.innerHTML = `<div class="focus-label">当前状态</div>
-      <div class="focus-title">${state.mode === 'running' ? '等待下一条合适弹幕…' : state.mode === 'paused' ? pausedTitle : state.mode === 'ended' ? '已结束 / 已下播' : '未开始'}</div>
-      <div class="focus-text hint">${idleFocusHint}</div>
-      ${idleHtml}`;
-    el('speakingHint').textContent = state.mode === 'paused' ? '已暂停' : '空闲';
+      ? (state.realMode ? '真实会话仍按秒计费，停止后请确认 ended。' : '点击「开始」可本地预演。实时音画请先连接数字人。')
+      : '';
+    const headline = state.mode === 'running' ? '等待下一条合适弹幕…' : state.mode === 'paused' ? pausedTitle : state.mode === 'ended' ? '已结束 / 已下播' : '未开始';
+    const lastPair = latest && state.mode === 'running'
+      ? `<div class="reply-source">${esc(latest.source)}</div><div class="focus-text">${esc(latest.text)}</div>` : '';
+    card.innerHTML = `<div class="focus-title">${headline}</div>${lastPair}<div class="hint">${idleFocusHint}</div>${idleHtml}`;
+    el('speakingHint').textContent = state.mode === 'paused' ? '已暂停' : lastPair ? '上一轮' : '空闲';
   }
 }
+let renderedReply = null;
 function renderReplies() {
   const box = el('replyList');
+  const latest = state.replies[state.replies.length - 1];
+  // 仅在新回复或重置时更新，避免计时刷新打断历史阅读。
+  if (renderedReply === latest) return;
+  renderedReply = latest;
   el('replyCountHint').textContent = `共 ${state.replies.length} 条`;
-  if (!state.replies.length) { box.innerHTML = '<div class="hint">还没有回复。</div>'; return; }
+  if (!latest) { box.innerHTML = '<div class="hint">还没有回复。</div>'; return; }
   box.innerHTML = state.replies.slice().reverse().map(r => `<div class="reply-item">
-    <div class="reply-head"><span>第 ${r.turn} 轮 · t=${r.t.toFixed(1)}s · ${r.kind === 'opening' ? '开场白' : r.kind === 'voice' ? '语音最高优先' : r.kind === 'paid' ? '付费优先' : r.kind === 'merged' ? '相似合并' : '普通弹幕'} · ${r.real ? '真实' : '预演'}</span><span>${r.real ? '音频' : '模拟'}时长 ${r.duration.toFixed(1)}s</span></div>
+    <div class="reply-head">第 ${r.turn} 轮 · ${r.t.toFixed(1)}s · ${r.real ? '音频' : '预演'} ${r.duration.toFixed(1)}s</div>
+    <div class="reply-source">${esc(r.source)}</div>
     <div class="reply-text">${esc(r.text)}</div>
   </div>`).join('');
 }

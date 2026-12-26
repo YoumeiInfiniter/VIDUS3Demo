@@ -543,6 +543,12 @@ test('preview default ASR off, timeline preview regression, manual send/pause/re
   assert(s.clock > 60, 'clock should pass 60s without auto-ending, got ' + s.clock);
   assert(s.replies.length >= 5, 'timeline preview should produce mock replies, got ' + s.replies.length);
   assert(s.replies.every(r => !r.real), 'preview replies must be marked mock');
+  assert(p.getEl('replyList').innerHTML.includes('测试观众：测试问题 0'), 'history keeps the original input');
+  const merged = p.call('focusSource', { kind: 'merged', events: [
+    { speaker: '甲', text: '今天聊什么？' }, { speaker: '乙', text: '我也想听' },
+  ] });
+  eq(merged, '甲：今天聊什么？\n乙：我也想听', 'merged reply attributes both inputs');
+  eq(p.call('focusSource', { kind: 'closing', events: [] }), '下播告别', 'no invented viewer for closing');
   assert(p.fetchCallsFor('/api/vidu/start').length === 0 && p.fetchCallsFor('/api/vidu/stop').length === 0, 'preview must not call real start/stop');
   assert(!s.realMode, 'preview not realMode');
   assert(p.errors.length === 0, 'no JS errors: ' + p.errors.join('\n'));
@@ -593,9 +599,11 @@ test('PTT default off, cancellation variants do not upload/inject, stale ASR res
   eq(p.media.getUserMediaCalls.length, 1, 'mic requested once');
   eq(p.media.getUserMediaCalls[0].video, false, 'mic must explicitly video:false');
   eq(p.ptt().phase, 'recording', 'recording phase');
+  eq(p.getEl('micLabel').textContent, '松开结束', 'mic indicates recording');
   p.setChecked('asrEnabled', false);
   await p.flush(4);
   eq(p.ptt().phase, 'idle', 'cancel PTT on ASR off');
+  eq(p.getEl('micLabel').textContent, '按住说话', 'mic label resets after cancellation');
   p.emitWindowEvent('pointerup');
   await p.flush(4);
   eq(p.fetchCallsFor('/api/voice').length, 0, 'cancelled recording must not upload');
@@ -751,6 +759,8 @@ test('real connect success, RTC audience only, bound turn, heartbeat, backend-en
   await p.advance(50);
   assert(p.state().speaking && p.state().speaking.real, 'real speaking started after response');
   assert(p.state().replies.length === 1 && p.state().replies[0].real, 'reply recorded real');
+  assert(p.getEl('focusCard').innerHTML.includes('甲：真实弹幕'), 'show which message is being answered');
+  assert(p.getEl('replyList').innerHTML.includes('甲：真实弹幕'), 'real history keeps the matching input');
   // stop bound with session + target_request_id
   p.click('btnStop');
   await p.advance(0);
