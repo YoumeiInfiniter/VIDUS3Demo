@@ -149,6 +149,10 @@ class Handler(SimpleHTTPRequestHandler):
         if path == "/api/version":
             self._send_json({"ok": True, "version": HARNESS_VERSION})
             return
+        if path == "/api/settings":
+            if self._require_token():
+                self._send_json(self.engine.service_settings())
+            return
         if path == "/api/session":
             if not self._require_token():
                 return
@@ -231,9 +235,10 @@ class Handler(SimpleHTTPRequestHandler):
                 "max_upload_bytes": ASR_MAX_UPLOAD_BYTES, "max_audio_s": ASR_MAX_DURATION_SECONDS,
             })
             return
-        if path in ("/", "/console.html"):
+        if path in ("/", "/console.html", "/settings.html"):
+            settings_page = path == "/settings.html"
             try:
-                html = (HERE / "console.html").read_text(encoding="utf-8")
+                html = (HERE / ("settings.html" if settings_page else "console.html")).read_text(encoding="utf-8")
                 meta = f'<meta name="console-token" content="{LOCAL_TOKEN}">'
                 if '<meta name="console-token"' not in html:
                     html = html.replace("</head>", meta + "\n</head>", 1)
@@ -245,6 +250,8 @@ class Handler(SimpleHTTPRequestHandler):
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("X-Frame-Options", "DENY")
+            if settings_page:
+                self.send_header("Content-Security-Policy", "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; form-action 'none'; base-uri 'none'")
             self.send_header("Referrer-Policy", "no-referrer")
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "no-store")
@@ -261,6 +268,7 @@ class Handler(SimpleHTTPRequestHandler):
             return
         path = self.path.split("?", 1)[0]
         protected = {
+            "/api/settings",
             "/api/voice", "/api/turn", "/api/vidu/start",
             "/api/vidu/heartbeat", "/api/vidu/interrupt", "/api/vidu/verify",
             "/api/avatar", "/api/avatar/reset",
@@ -268,6 +276,13 @@ class Handler(SimpleHTTPRequestHandler):
             "/api/vidu/control/action", "/api/vidu/control/background", "/api/vidu/control/remove", "/api/vidu/control/reset",
         }
         if path in protected and not self._require_token():
+            return
+        if path == "/api/settings":
+            body = self._read_json()
+            try:
+                self._send_json(self.engine.save_service_key(body.get("service"), body.get("key")))
+            except LiveError as e:
+                self._send_live_error(e)
             return
         if path == "/api/voice":
             self._handle_voice()
@@ -288,9 +303,10 @@ class Handler(SimpleHTTPRequestHandler):
         if path == "/api/tts/voice/volc/key":
             body = self._read_json()
             try:
-                self._send_json(VOICE_MANAGER.set_volc_key(body.get("api_key") or ""))
-            except VoiceError as e:
-                self._send_json({"ok": False, "error": str(e)}, 400)
+                self.engine.save_service_key("volc", body.get("api_key"))
+                self._send_json({"message": "豆包 API Key 已保存到本机。", **VOICE_MANAGER.info()})
+            except LiveError as e:
+                self._send_live_error(e)
             except Exception as e:  # noqa: BLE001
                 self._send_json({"ok": False, "error": f"{type(e).__name__}: {e}"}, 500)
             return

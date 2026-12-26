@@ -17,6 +17,7 @@ import json
 import os
 import queue
 import shutil
+import tempfile
 import re
 import threading
 import time
@@ -234,7 +235,7 @@ def _build_system_prompt(config: dict, gesture_profile: str | None = None) -> st
     pid = normalize_profile(gesture_profile)
     gesture_lines = prompt_gesture_lines(pid)
     return f"""你是这个直播节目的主持人。你的身份、节目名称和人设**以“人格设定”为准**：{c.get('personality', '')}
-如果下方主题/开场/引导里出现旧节目名（如“万物就业事务所”），而人格设定已改成新的节目名/身份，一律以人格设定为准，不要使用旧节目名。
+主题、开场或引导里沿用旧身份时，以当前人格设定为准。
 说话风格：{c.get('style', '')}
 当前节目主题：{c.get('themeTitle', '当前直播节目')}
 当前主线/任务：{c.get('mainline', '')}
@@ -1762,28 +1763,86 @@ class LiveEngine:
         self._log_live({"event": "vidu_control_remove_reference", "session_id": session.session_id, "live_id": session.live_id})
         return {"ok": True, "sent": True, "session_id": session.session_id, "note": "已发送 remove 参考图指令（异步结果以 Vidu type=12/104 为准）"}
 
+    def _service_key_files(self) -> dict[str, Path]:
+        return {
+            "vidu": VIDU_KEY,
+            "deepseek": self._deepseek_key,
+            "dashscope": self._tts_key,
+            "volc": VOICE_MANAGER.volc_key_file,
+        }
+
+    @staticmethod
+    def _key_configured(path: Path) -> bool:
+        try:
+            return bool(path.read_text(encoding="utf-8").strip())
+        except (OSError, UnicodeError):
+            return False
+
+    def service_settings(self) -> dict:
+        with self._lock:
+            keys = {name: self._key_configured(path) for name, path in self._service_key_files().items()}
+            volc_from_env = bool(os.environ.get("VOLC_TTS_API_KEY", "").strip())
+            keys["volc"] = keys["volc"] or volc_from_env
+            return {
+                "ok": True,
+                "keys": keys,
+                "volc_from_env": volc_from_env,
+                "tts_provider": VOICE_MANAGER.active_provider(),
+                "editable": self._state not in ("starting", "active", "stopping") and self._session is None,
+                "ffmpeg": bool(shutil.which("ffmpeg")),
+                "ffprobe": bool(shutil.which("ffprobe")),
+            }
+
+    def save_service_key(self, service: object, value: object) -> dict:
+        files = self._service_key_files()
+        if not isinstance(service, str) or service not in files:
+            raise LiveError("未知的服务", "invalid_service", 400)
+        key = value.strip() if isinstance(value, str) else ""
+        if service == "vidu" and key.startswith("Token "):
+            key = key.removeprefix("Token ").strip()
+        if not 8 <= len(key) <= 1024 or any(not 33 <= ord(char) <= 126 for char in key):
+            raise LiveError("请填写有效的 API Key，每次粘贴一行", "invalid_key", 400)
+        with self._lock:
+            if self._state in ("starting", "active", "stopping") or self._session is not None:
+                raise LiveError("请先结束当前会话再更换密钥", "busy", 409)
+            if service == "volc" and os.environ.get("VOLC_TTS_API_KEY", "").strip():
+                raise LiveError("豆包正在使用 VOLC_TTS_API_KEY 环境变量，请在启动环境中更新", "environment_key", 409)
+            path = files[service]
+            temp_path = None
+            try:
+                path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                with tempfile.NamedTemporaryFile(
+                    mode="w", encoding="utf-8", dir=path.parent, prefix=".service-key-", delete=False,
+                ) as temp:
+                    temp_path = Path(temp.name)
+                    temp.write(key + "\n")
+                os.replace(temp_path, path)
+            except OSError:
+                raise LiveError("本机密钥文件保存失败，请检查目录权限", "key_write_failed", 500) from None
+            finally:
+                if temp_path is not None:
+                    try:
+                        temp_path.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+            return self.service_settings()
+
     def _preflight(self) -> None:
         """在创建意图落盘前拦截本地配置缺失，不访问第三方。"""
         if self._create_fn is not _default_create:
             return
         missing = []
 
-        def configured(path):
-            try:
-                return bool(path.read_text(encoding="utf-8").strip())
-            except (OSError, UnicodeError):
-                return False
-
-        if not configured(VIDU_KEY):
+        if not self._key_configured(VIDU_KEY):
             missing.append("Vidu 密钥")
-        if not configured(self._deepseek_key):
+        if not self._key_configured(self._deepseek_key):
             missing.append("DeepSeek 密钥")
         if VOICE_MANAGER.active_provider() == "volcengine":
-            if not os.environ.get("VOLC_TTS_API_KEY", "").strip() and not configured(VOICE_MANAGER.volc_key_file):
+            if not os.environ.get("VOLC_TTS_API_KEY", "").strip() and not self._key_configured(VOICE_MANAGER.volc_key_file):
                 missing.append("豆包 TTS 密钥")
-            if not configured(self._voice_file):
+            if not self._key_configured(self._voice_file):
                 missing.append("豆包音色")
-        elif not configured(self._tts_key):
+        elif not self._key_configured(self._tts_key):
             missing.append("Qwen TTS 密钥")
         if not shutil.which("ffmpeg"):
             missing.append("FFmpeg")

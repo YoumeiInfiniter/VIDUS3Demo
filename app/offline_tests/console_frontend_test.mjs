@@ -323,6 +323,7 @@ function makePage(opts = {}) {
   }
 
   const localStorageData = new Map();
+  if (opts.scenario) localStorageData.set("vidus3_public_scenario_v2", JSON.stringify(opts.scenario));
   const localStorage = {
     getItem(k) { return localStorageData.has(k) ? localStorageData.get(k) : null; },
     setItem(k, v) { localStorageData.set(k, String(v)); },
@@ -526,7 +527,10 @@ function test(name, fn) { tests.push({ name, fn }); }
 
 test('preview default ASR off, timeline preview regression, manual send/pause/resume/stop', async () => {
   // timeline preview
-  let p = makePage({ search: '?mode=timeline&autostart=1&speed=20' });
+  const scenario = Array.from({ length: 7 }, (_, i) => ({
+    t: i * 8, speaker: '测试观众', text: '测试问题 ' + i, kind: 'normal',
+  }));
+  let p = makePage({ search: '?mode=timeline&autostart=1&speed=20', scenario });
   await p.flush(10);
   assert(p.getEl('asrEnabled').checked === false, 'ASR checkbox default must be unchecked');
   assert(p.state().asrEnabled === false, 'state.asrEnabled default false');
@@ -1460,7 +1464,7 @@ test('emitter IA: ASR inside emitter, initial queue empty, preset peer loads que
   assert(HTML.includes('data-group="admin"') && HTML.includes('data-pane="voice"'), 'admin voice tab remains');
   assert(HTML.includes('① 语音输入 · 本地主人（最高优先级）'), 'ASR section inside emitter');
   assert(HTML.includes('导入外部 JSON'), 'external import in preset pane');
-  const p = makePage({});
+  const p = makePage({ scenario: [{ t: 0, speaker: '测试观众', text: '主持人好', kind: 'normal' }] });
   await p.flush(10);
   eq(p.state().queue.length, 0, 'initial emitter queue empty');
   assert(String(p.state().queueLabel).includes('未载入'), 'queue label starts unloaded');

@@ -156,29 +156,8 @@
   .avatar-pane-preview-note { color:var(--muted); font-size:11.5px; line-height:1.6; }
   .footer { color:var(--muted); font-size:11px; padding:0 18px 20px; }
 
-  /* 本地打开的只读预演复用同一套调度逻辑，不需要 RTC 或本地服务。 */
-  .offline-only { display:none; }
-  body.preview .offline-only { display:block }
-  body.preview .server-only, body.preview #btnOpenAdmin, body.preview .footer { display:none !important }
-  body.preview .col-center .card:first-child { background:#162b53; border:0; color:#fff; padding:22px; }
-  body.preview .col-center .card:first-child h2 { font-size:20px; margin:8px 0; line-height:1.4; }
-  body.preview .col-center .card:first-child p { margin:8px 0 0; color:#d6e3ff; line-height:1.7; }
-  body.preview .eyebrow { color:#94d6f5; font-size:12px; font-weight:600; letter-spacing:1.5px; }
-  body.preview .col-center .card:first-child button { margin:16px 0 2px; color:#1d4ed8; font-weight:650; }
-  body.preview .focus-text { line-height:1.8; }
-  body.preview .col-left, body.preview .col-right, body.preview .col-center { min-width:0 }
-  body.preview .mini-grid { grid-template-columns:minmax(0,1fr) 76px 66px; }
-  body.preview input, body.preview select { min-width:0; max-width:100%; }
-  @media (min-width:1060px) {
-    body.preview .layout { grid-template-columns:minmax(320px,1fr) minmax(350px,1.23fr) minmax(295px,1fr) }
-    body.preview .layout > .col-left { grid-column:auto; }
-  }
-  @media (max-width:1059px) {
-    body.preview .layout { grid-template-columns:minmax(0,1fr); padding:12px; gap:0 }
-    body.preview .col-center { order:-1; }
-    body.preview .topbar { gap:6px; padding:9px; }
-    body.preview .topbar .clockbox { margin-left:0; }
-  }
+  .admin-settings { color:var(--accent, #2455cc); font-weight:650; }
+  .file-entry { margin:48px auto; width:min(90%, 650px); padding:24px; }
 </style>
 <!-- rtc-sdk -->
 </head>
@@ -186,7 +165,7 @@
 <div class="topbar">
   <div class="title">直播控制台 · 预演 / 真实模式</div>
   <span id="stateBadge" class="state-badge state-idle">未开始</span>
-  <button id="btnStart" class="primary">开始模拟</button>
+  <button id="btnStart" class="primary">开始</button>
   <button id="btnPause" disabled>暂停</button>
   <button id="btnResume" disabled>继续</button>
   <button id="btnStop" class="danger" disabled>停止</button>
@@ -235,7 +214,7 @@
           <input type="checkbox" id="asrEnabled" style="margin-top:2px">
           <span>启用真实 ASR 转写（默认关闭；开启后才会录音并上传阿里云，关闭则不会上传，只能用下方占位文本测试语音优先级）</span>
         </label>
-        <button id="btnVoice" class="ptt-btn" disabled>按住说话（请先开始模拟）</button>
+        <button id="btnVoice" class="ptt-btn" disabled>按住说话（请先开始）</button>
         <div class="row" style="margin-top:6px">
           <input id="voiceStubText" placeholder="测试用：输入一条“你说的话”" style="flex:1;min-width:160px">
           <button id="btnVoiceStub">作为语音焦点发送</button>
@@ -287,13 +266,12 @@
       </div>
 
       <div id="pane-preset" class="pane" data-group="input">
-        <p class="sub"><b>预设弹幕列表 / 自动发送时间线</b>（与发射台平级）：JSON 数组，每条含 <code>t</code>（秒）、<code>speaker</code>、<code>text</code>、<code>kind</code>（normal/paid），付费可加内部 <code>amount</code>。<b>外部弹幕文件统一在这里导入</b>；手动发送时点“载入到发射台发送队列”，自动发送时点顶部“开始模拟”按 t 自动触发。</p>
+        <p class="sub"><b>预设弹幕列表 / 自动发送时间线</b>（与发射台平级）：JSON 数组，每条含 <code>t</code>（秒）、<code>speaker</code>、<code>text</code>、<code>kind</code>（normal/paid），付费可加内部 <code>amount</code>。<b>外部弹幕文件统一在这里导入</b>；手动发送时点“载入到发射台发送队列”，自动发送时点顶部“开始”按 t 自动触发。</p>
         <textarea id="scenarioEditor" class="editor" spellcheck="false"></textarea>
         <div class="row" style="margin-top:8px">
           <button id="btnApplyScenario" class="primary">保存预设并重置</button>
           <button id="btnValidate">校验格式</button>
           <button id="btnPresetLoadQueue">载入到发射台发送队列</button>
-          <button id="btnDefaultScenario">恢复示例脚本（1分钟）</button>
           <button id="btnExport">导出 JSON</button>
           <button id="btnImport">导入外部 JSON</button>
           <input type="file" id="fileInput" accept=".json,application/json" style="display:none">
@@ -318,13 +296,6 @@
 
   <!-- 中：实时弹幕流 + 焦点 + 回复 -->
   <div class="col-center">
-    <div class="card offline-only">
-      <span class="eyebrow">万物就业事务所　/　文字预演</span>
-      <h2>一把漏雨的伞，能去花店上班吗？</h2>
-      <p>先看重复提问如何合并。第 8 秒，花店老板发来一条醒目留言。观察主播把哪句话选作下一轮焦点。</p>
-      <button id="btnWalkthrough" type="button">播放示例弹幕 →</button>
-      <p>调度在浏览器里运行。回复使用预写台词，不连接模型、麦克风或数字人。</p>
-    </div>
     <div class="card server-only">
       <div class="row between">
         <h2>数字人画面</h2>
@@ -351,7 +322,7 @@
       <div id="focusCard" class="focus-card">
         <div class="focus-label">当前状态</div>
         <div class="focus-title">未开始</div>
-        <div class="focus-text hint">点击顶部「开始模拟」，预设弹幕会按时间流入；点击「暂停/继续/停止」控制节奏。未连接数字人时只跑本地预演，不调用 DeepSeek / Qwen TTS / Vidu；连接真实会话后按实际用量计费，暂停仍计费。</div>
+        <div class="focus-text hint">点击顶部「开始」，预设弹幕会按时间流入；点击「暂停/继续/停止」控制节奏。未连接数字人时只跑本地预演，不调用 DeepSeek / Qwen TTS / Vidu；连接真实会话后按实际用量计费，暂停仍计费。</div>
       </div>
       <div style="margin-top:12px">
         <div class="row between"><h2>回复记录</h2><span class="hint" id="replyCountHint"></span></div>
@@ -387,6 +358,7 @@
   <div class="admin-modal">
     <div class="admin-modal-head">
       <h2>后台管理 · Harness 模块</h2>
+      <a class="admin-settings" href="/settings.html" target="_blank" rel="noopener noreferrer">服务配置</a>
       <button id="btnCloseAdmin" type="button">关闭</button>
     </div>
     <div class="admin-modal-body">
@@ -620,37 +592,6 @@
 <div class="footer">直播控制台 v0.1：未连接数字人时仅本地预演（不调用 DeepSeek/TTS/Vidu；开启真实 ASR 时录音转写会产生阿里云费用）；默认不录播；曲库未接入不承诺播放。连接后启用真实 DeepSeek/TTS/Vidu（约 1 积分/秒）；暂停不等于断开，仍按秒计费；关闭页面只会尽力发送挂断请求，不保证成功。请查看数字人卡片中的后端时限；暂停超 20 秒、首帧超时、失联等安全保护仍会发起终止或清理；必须核对原 live_id 为 ended，未确认会锁定新场，实际以控制台账单为准。本机紧急停止：<code>curl -s -X POST http://127.0.0.1:8778/api/vidu/stop</code>（带 session_id 的旧 stop/beacon 不会停新场）。</div>
 
 <script>
-const DEFAULT_SCENARIO = [
-  {"t":0,"speaker":"阿柚","text":"直接扔了吧","kind":"normal"},
-  {"t":0,"speaker":"可乐","text":"主播几岁","kind":"normal"},
-  {"t":0.1,"speaker":"可乐","text":"主播几岁","kind":"normal"},
-  {"t":0.6,"speaker":"路人甲","text":"哈哈哈","kind":"normal"},
-  {"t":0.7,"speaker":"路人乙","text":"？？？","kind":"normal"},
-  {"t":8,"speaker":"老周","text":"我开花店的，能来我店里试工吗？","kind":"paid","amount":30},
-  {"t":8,"speaker":"米粒","text":"让它站在花架最上层，底下摆一排花","kind":"normal"},
-  {"t":8.6,"speaker":"路人甲","text":"666","kind":"normal"},
-  {"t":8.7,"speaker":"路人丙","text":"主播看看我","kind":"normal"},
-  {"t":16,"speaker":"老周","text":"我卖的是鲜花，刚好缺人浇水","kind":"normal"},
-  {"t":16,"speaker":"可乐","text":"先别面试了，唱首歌","kind":"paid","amount":100},
-  {"t":16.6,"speaker":"路人甲","text":"唱唱唱","kind":"normal"},
-  {"t":16.7,"speaker":"路人乙","text":"？？？","kind":"normal"},
-  {"t":24,"speaker":"米粒","text":"那今天没下雨怎么办？","kind":"normal"},
-  {"t":24,"speaker":"老周","text":"等等，刚才那把伞还在吗？","kind":"normal"},
-  {"t":24.6,"speaker":"路人甲","text":"哈哈哈","kind":"normal"},
-  {"t":24.7,"speaker":"路人丙","text":"路过","kind":"normal"},
-  {"t":32,"speaker":"阿柚","text":"所以主播到底几岁啊","kind":"normal"},
-  {"t":32.6,"speaker":"路人丙","text":"？？？","kind":"normal"},
-  {"t":40,"speaker":"路人甲","text":"下一位烤面包机什么时候上？","kind":"normal"},
-  {"t":40,"speaker":"米粒","text":"主播能看看伞漏得多厉害吗？","kind":"normal"},
-  {"t":40.6,"speaker":"路人乙","text":"哈哈哈","kind":"normal"},
-  {"t":48,"speaker":"老周","text":"先让伞把花浇完，别急着赶它走","kind":"paid","amount":50},
-  {"t":48,"speaker":"米粒","text":"哈哈哈哈","kind":"normal"},
-  {"t":48.6,"speaker":"路人甲","text":"？？","kind":"normal"},
-  {"t":56,"speaker":"可乐","text":"谢谢老板，节目好看","kind":"normal"},
-  {"t":56,"speaker":"路人乙","text":"下播了吗？","kind":"normal"},
-  {"t":56.6,"speaker":"路人丙","text":"哈哈哈","kind":"normal"}
-];
-
 const IDLE_MOTIONS = [
   '放松坐姿，自然眨眼，眼神柔和地看向镜头，嘴角带一点浅浅的笑意，身体随呼吸轻微起伏',
   '轻轻理一下耳边头发，视线自然移向镜头',
@@ -662,21 +603,21 @@ const IDLE_MOTIONS = [
 const DEFAULT_CONFIG = {
   version: 1,
   roleLocked: true,
-  personality: "你是《万物就业事务所》的直播主持人小满。性格幽默活泼、嘴碎、爱玩梗，像真人主播一样边说边想，可以有废话、补充、小改口，不必每句话都完整精炼。",
+  personality: "你是直播节目主持人。用自然口语回应观众，遇到有意思的内容可以顺势追问，根据已设置的主题推进节目。",
   style: "直播现场口语，活泼、爱接梗、有点嘴碎；长短随情绪自然；不要每次都完整总结、列方案或说金句；玩梗幽默但不低俗、不拿观众当笑柄。",
   redLines: "1. 遵守法律法规与平台规则；\n2. 不泄露/索取现实隐私，不引导站外交易/转账，不促成现实私下见面（节目内虚构试工等不算）；\n3. 无色情暴力仇恨歧视、自伤或危险行为；\n4. 不伪造事实、不虚假承诺；\n5. 不羞辱/恶意攻击观众或主播；\n6. 做不到时说明限制并给替代/延后，不冷拒绝。",
   paidRules: "付费醒目留言优先级最高之一：自然感谢送礼老板，不播报金额；能执行就优先执行，需要等的要承诺何时兑现并尽量做到；做不到给替代或延后安排；与主线冲突时付费优先，处理完再自然接回主线；当前预渲染曲库未接入（song_available=false），点歌不要承诺“已安排播放/马上播/系统会播放”，可自然接住请求、说明之后安排或给替代，再回主线；多条付费按金额/明确度/紧急度排序。",
-  themeTitle: "万物就业事务所",
-  mainline: "替“不合格物品”找工作；当前第 1 位求职者是“漏雨的雨伞”。",
-  queue: "第 1 位：漏雨的雨伞；第 2 位：只能弹出面包、不会加热的烤面包机。",
-  opening: "欢迎大家来到《万物就业事务所》，今天先给一把漏雨的雨伞找工作。",
+  themeTitle: "直播闲聊",
+  mainline: "围绕观众感兴趣的话题交流，优先回应具体的问题和建议。",
+  queue: "",
+  opening: "和观众打个招呼，请大家发弹幕参与。",
   transition: "自然收尾当前主线，说明接下来要换到新主题，并用 1–2 句话把观众带过去；不要突然切断未完成的付费委托。",
   farewell: "快到下播时间：请大家下次再来，简单总结今天，礼貌告别。",
   gestureProfile: 'closeup_emotional_female',
   idleAutoTopic: true,
   idleDelay: 20,
   idleMicroInterval: 4,
-  idleTopics: "最近遇到过哪些不靠谱的工作\n如果给雨伞安排一个副业\n观众见过最离谱的招聘\n下一件物品适合什么岗位",
+  idleTopics: "最近有什么想推荐给大家的东西？\n今天有没有遇到一件有意思的小事？",
   endTime: 0,
   wrapWarn: 0,
   songAvailable: false
@@ -723,15 +664,6 @@ const TOPIC_PRESETS = {
     farewell: '今天就聊到这里，谢谢大家的礼物清单和学英语分享，圣诞快乐，下次再见！',
     idleTopics: '圣诞礼物里最想收到和最不想要的东西\n送礼踩雷的经历\n大家今年圣诞节准备怎么过\n怎么把英语书或网课当成圣诞礼物\n平时学英语最容易卡在哪一步'
   }
-};
-
-const MOCK_REPLIES = {
-  age: "几岁？哎哟这问题——我这种给雨伞找工作的主持人，年龄是个谜，反正心态十八，工龄说出来怕你们震惊。可乐你今天连着问两遍是真关心我，还是想算我啥时候退休啊？行，先把雨伞这关过完，我这岁数还能再撑一会儿。",
-  paidFlower: "谢谢老周！花店老板亲自来点人，这面子必须给，安排——先说好啊周老板，这伞它真漏，你别嫌它湿，你得想它这是自带花洒。我给它定的试工岗位叫“移动式浇水员兼临时遮阳棚”……回头我让它戴个工牌去试工——虚拟的那种，别担心，我这种人也不会把它真寄过去，咱们节目里演。",
-  song: "行嘞可乐，点歌收到！不过预演里曲库还没接入，先给你记着，等接上再安排；咱先把雨伞的试工这边接上。",
-  stillThere: "在的在的，周老板你放心，唱歌这功夫它没被雨淋跑——它自己就是淋雨的，跑什么呀。刚在旁边乖乖晾着，还滴答着呢……行了歌唱完了，咱们正式续上：就按刚才说的，花店试工“移动浇水员”……",
-  ageAgain: "阿柚，你们今天这是组团查户口是吧？行吧我给个准信儿：我啊，比那把伞新，比排队那烤面包机脆，反正心态十八，工龄保密……周老板，小雏菊排好队没？咱接着试工。",
-  generic: "（预演占位台词 · 未调用模型）收到这条弹幕。连接真实数字人后由 DeepSeek + TTS + Vidu 生成回答；当前未连接真实会话，这里只验证本地弹幕流、筛选、暂停/继续和模块编辑。"
 };
 
 const storageKeys = { scenario: 'vidus3_public_scenario_v2', config: 'vidus3_public_config_v2', pendingTheme: 'vidus3_public_pending_theme_v2' };
@@ -836,7 +768,6 @@ function setConfigMsg(text, cls = '') { const m = el('configMsg'); m.textContent
 
 function loadStored() {
   try { const s = localStorage.getItem(storageKeys.scenario); if (s) { const parsed = parseScenarioText(s); state.events = parsed; } } catch (e) { /* ignore */ }
-  if (!state.events.length) state.events = parseScenarioText(JSON.stringify(DEFAULT_SCENARIO));
   state.presetEvents = state.events.map(e => ({ ...e, status: 'scheduled' }));
   try { const c = localStorage.getItem(storageKeys.config); if (c) { const parsed = JSON.parse(c); if (parsed && typeof parsed === 'object') state.config = { ...DEFAULT_CONFIG, ...parsed }; } } catch (e) { /* ignore */ }
   el('roleLocked').checked = !!state.config.roleLocked;
@@ -963,7 +894,7 @@ async function loadTopicScenario(filename, target) {
     } else {
       el('scenarioEditor').value = JSON.stringify(data, null, 2);
       parseAndApplyScenario(false);
-      setTopicMsg(`已载入预设时间线：${filename}（${data.length} 条，约 3 分钟）。请切到“自动发送”模式后开始模拟；不会自动切换模式。`, 'ok');
+      setTopicMsg(`已载入预设时间线：${filename}（${data.length} 条，约 3 分钟）。请切到“自动发送”模式后开始；不会自动切换模式。`, 'ok');
       addLog(`已载入选题弹幕时间线：${filename}（${data.length} 条）。`);
     }
     renderAll();
@@ -1216,8 +1147,8 @@ function startSimulation() {
   if (state.mode === 'paused') return resumeSimulation();
   if (state.mode === 'running') return;
   if (state.viduConnecting || state.viduStopping) {
-    addLog('数字人还在连接/停止中：请等连接完成、画面出来后再点「开始模拟」。');
-    setManualMsg('数字人还在连接中，请稍候再点开始模拟。', 'err');
+    addLog('数字人还在连接/停止中：请等连接完成、画面出来后再点「开始」。');
+    setManualMsg('数字人还在连接中，请稍候再点开始。', 'err');
     renderAll();
     return;
   }
@@ -1236,7 +1167,7 @@ function startSimulation() {
   state.mode = 'running'; state.lastTick = performance.now(); state.pauseStartedAt = 0;
   state.timer = setInterval(tick, 100);
   if (state.realMode && state.viduSessionId) sendHeartbeatOnce();
-  addLog(`开始模拟（${state.realMode ? '真实会话：DeepSeek/TTS/Vidu 按实际用量计费' : '本地预演：未连接真实会话，不调用 DeepSeek/TTS/Vidu（开启真实 ASR 时录音转写仍会产生费用）'}；模式：${state.sendMode === 'timeline' ? '按预设时间线自动播放' : '手动/自动队列发送'}）。`);
+  addLog(`开始（${state.realMode ? '真实会话：DeepSeek/TTS/Vidu 按实际用量计费' : '本地预演：未连接真实会话，不调用 DeepSeek/TTS/Vidu（开启真实 ASR 时录音转写仍会产生费用）'}；模式：${state.sendMode === 'timeline' ? '按预设时间线自动播放' : '手动/自动队列发送'}）。`);
   renderAll();
   triggerOpeningIfNeeded();
 }
@@ -1308,18 +1239,8 @@ function startSpeaking(focus, reply, reason) {
   renderAll();
 }
 function mockReplyFor(focus) {
-  const texts = focus.events.map(e => e.text).join(' ');
-  if (focus.kind === 'voice') return `（预演占位台词 · 未调用模型）收到你的语音：「${focus.events[0].text}」。连接真实数字人后会用当前音色回复你；本地主人语音优先于付费和普通弹幕，回答完之后再回到弹幕。`;
-  if (/唱.*歌|点歌|唱首歌/.test(texts)) return MOCK_REPLIES.song;
-  if (focus.kind === 'paid' && /试工|花店/.test(texts)) return MOCK_REPLIES.paidFlower;
-  if (/伞还在吗/.test(texts)) return MOCK_REPLIES.stillThere;
-  if (/主播到底几岁|主播几岁/.test(texts)) {
-    const ageCount = state.replies.filter(r => /几岁/.test(r.text)).length;
-    return ageCount % 2 === 0 ? MOCK_REPLIES.age : MOCK_REPLIES.ageAgain;
-  }
-  if (/下一位|烤面包机/.test(texts)) return '（预演占位台词 · 未调用模型）米粒你急啥呀，烤面包机排第二呢——对，就是那个只能弹出面包、死活不加热的选手；这边花店一收尾立马请它上台。';
   const first = focus.events[0];
-  return `${MOCK_REPLIES.generic}\n焦点头条：${first.speaker}「${first.text}」`;
+  return `（调度测试）本轮焦点：${first.speaker}「${first.text}」`;
 }
 function selectFocus() {
   const cutoff = state.clock - NORMAL_TTL_S;
@@ -1612,7 +1533,7 @@ async function startPtt(e) {
   if (e && e.preventDefault) e.preventDefault();
   if (ptt.phase !== 'idle' || ptt.want || ptt.recording) return;
   if (state.gracefulEnd || state.endingCompleted) { setVoiceMsg('直播正在收尾/已结束：不再接收语音输入。', 'err'); return; }
-  if (state.mode !== 'running') { setVoiceMsg('请先点击顶部「开始模拟」再按住说话。', 'err'); return; }
+  if (state.mode !== 'running') { setVoiceMsg('请先点击顶部「开始」再按住说话。', 'err'); return; }
   if (!state.asrEnabled) { setVoiceMsg('真实 ASR 默认关闭：请先勾选“启用真实 ASR 转写”，或使用下方占位文本测试语音优先级。', 'err'); return; }
   if (state.viduConnecting || state.viduStopping) { setVoiceMsg('真实会话连接/停止处理中，请稍候。', 'err'); return; }
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || typeof MediaRecorder === 'undefined') {
@@ -1724,7 +1645,7 @@ function manualCooldownRemain() { return Math.max(0, 0.5 - (performance.now() - 
 function setManualMsg(text, cls = '') { const m = el('manualMsg'); m.textContent = text; m.className = 'msg ' + cls; }
 function allowManualSend() {
   if (state.gracefulEnd || state.endingCompleted) { setManualMsg('直播正在收尾/已结束：不再接收新的弹幕。', 'err'); return false; }
-  if (state.mode !== 'running') { setManualMsg('请先点击顶部「开始模拟」再发弹幕。', 'err'); return false; }
+  if (state.mode !== 'running') { setManualMsg('请先点击顶部「开始」再发弹幕。', 'err'); return false; }
   const rem = manualCooldownRemain();
   if (rem > 0) {
     setManualMsg(`发送太快：最短 0.5 秒/条，还需 ${rem.toFixed(2)} 秒。`, 'err');
@@ -1762,7 +1683,7 @@ function manualSendBankRandom() {
 }
 function startAutoQueue() {
   if (state.gracefulEnd || state.endingCompleted) { setManualMsg('直播正在收尾/已结束：不再接收自动弹幕。', 'err'); return; }
-  if (state.mode !== 'running') { setManualMsg('请先点击顶部「开始模拟」，再启动自动发送。', 'err'); return; }
+  if (state.mode !== 'running') { setManualMsg('请先点击顶部「开始」，再启动自动发送。', 'err'); return; }
   if (!state.queue.length) { setManualMsg('发送队列为空，请先载入弹幕库或导入队列文件。', 'err'); return; }
   if (state.queueIndex >= state.queue.length) state.queueIndex = 0;
   let min = Math.max(0.5, Number(el('autoMin').value) || 0.5);
@@ -1784,7 +1705,7 @@ function renderEmitter() {
   el('emitState').textContent = modeText[state.mode];
   el('emitState').className = 'pill ' + (state.mode === 'running' ? 'st-selected' : state.mode === 'paused' ? 'st-pending' : 'st-scheduled');
   const rem = manualCooldownRemain();
-  el('manualCooldown').textContent = state.mode === 'running' ? (rem > 0 ? `冷却中 · ${rem.toFixed(1)}s` : '可发送（≥0.5s）') : '请先开始模拟';
+  el('manualCooldown').textContent = state.mode === 'running' ? (rem > 0 ? `冷却中 · ${rem.toFixed(1)}s` : '可发送（≥0.5s）') : '请先开始';
   el('manualCooldown').className = rem > 0 && state.mode === 'running' ? 'cooldown' : 'hint';
   if (state.auto.active) {
     const nextIn = Math.max(0, state.auto.nextAt - state.clock);
@@ -1804,7 +1725,7 @@ function renderEmitter() {
     if (ptt.phase === 'recording') b.textContent = '松开结束（正在听…）';
     else if (ptt.phase === 'requesting') b.textContent = '正在请求麦克风…';
     else if (busy) b.textContent = '转写中…';
-    else if (state.mode !== 'running') b.textContent = '按住说话（请先开始模拟）';
+    else if (state.mode !== 'running') b.textContent = '按住说话（请先开始）';
     else b.textContent = state.asrEnabled ? '按住说话（松开结束）' : '按住说话（默认关闭 ASR）';
   }
 }
@@ -1877,7 +1798,7 @@ function setEndingControlMsg(text, cls = '') {
 function requestGracefulEnd() {
   if (state.gracefulEnd) { setEndingControlMsg('已经在收尾流程中，等待结束语完成。', 'ok'); addLog('结束请求已存在，忽略重复点击。'); return; }
   if (state.endingCompleted) { setEndingControlMsg('直播已结束；如需新一场请先重置/重新连接。', 'err'); addLog('直播已结束，请重置后再开新一场。'); return; }
-  if (state.mode !== 'running' && state.mode !== 'paused') { setEndingControlMsg('请先点击「开始模拟」进入直播，再点结束。', 'err'); return; }
+  if (state.mode !== 'running' && state.mode !== 'paused') { setEndingControlMsg('请先点击「开始」进入直播，再点结束。', 'err'); return; }
   if (state.mode === 'paused') { state.mode = 'running'; state.lastTick = performance.now(); state.pauseStartedAt = 0; state.timer = setInterval(tick, 100); }
   state.gracefulEnd = { phase: 'waiting', requestedAt: Date.now() };
   cancelPtt('ending');
@@ -2359,12 +2280,6 @@ function sessionLimitText() {
   return state.viduMaxSeconds > 0 ? `后端保护目标 ${state.viduMaxSeconds} 秒` : '不限时，请手动停止';
 }
 function renderViduInfo() {
-  if (FILE_PREVIEW) {
-    const underway = state.mode === 'running' || state.mode === 'paused';
-    el('btnWalkthrough').hidden = underway;
-    el('realModeBadge').textContent = '离线 · 预写台词';
-    return;
-  }
   const badge = el('realModeBadge');
   const connectBtn = el('btnViduConnect');
   const leaveBtn = el('btnViduLeave');
@@ -3052,8 +2967,8 @@ function renderAll() {
   badge.className = 'state-badge state-' + state.mode;
   el('btnStart').disabled = state.mode === 'running';
   if (el('btnStart')) {
-    el('btnStart').title = (state.viduConnecting || state.viduStopping) ? '数字人还在连接/停止中，请等完成后再点开始模拟' : '';
-    el('btnStart').textContent = (state.viduConnecting || state.viduStopping) ? '连接中…' : '开始模拟';
+    el('btnStart').title = (state.viduConnecting || state.viduStopping) ? '数字人还在连接/停止中，请等完成后再点开始' : '';
+    el('btnStart').textContent = (state.viduConnecting || state.viduStopping) ? '连接中…' : (state.realMode ? '开始直播' : '开始');
   }
   el('btnPause').disabled = state.mode !== 'running';
   el('btnResume').disabled = state.mode !== 'paused';
@@ -3164,7 +3079,7 @@ function renderFocus() {
     const idleFocusHint = state.mode === 'idle'
       ? (state.realMode
         ? '真实会话已连接：DeepSeek/TTS/Vidu 按实际调用与时长计费；暂停仍计费；停止或超时后会核对原 live_id 是否为 ended。'
-        : '点击顶部「开始模拟」；然后用左侧发射台手动发弹幕，或切到 ASR 语音输入。未连接真实会话时仅本地预演，不调用 DeepSeek / Qwen TTS / Vidu（开启真实 ASR 时录音转写会产生费用）。')
+        : '点击顶部「开始」；然后用左侧发射台手动发弹幕，或切到 ASR 语音输入。未连接真实会话时仅本地预演，不调用 DeepSeek / Qwen TTS / Vidu（开启真实 ASR 时录音转写会产生费用）。')
       : '付费弹幕优先；普通弹幕排队，超过 120 秒过期；相似/重复弹幕合并成一个焦点。';
     card.innerHTML = `<div class="focus-label">当前状态</div>
       <div class="focus-title">${state.mode === 'running' ? '等待下一条合适弹幕…' : state.mode === 'paused' ? pausedTitle : state.mode === 'ended' ? '已结束 / 已下播' : '未开始'}</div>
@@ -3242,7 +3157,7 @@ function parseAndApplyScenario(resetAfter = true) {
     state.events = events.map(e => ({ ...e, status: 'scheduled' }));
     localStorage.setItem(storageKeys.scenario, JSON.stringify(scenarioPlain()));
     // 不限时：不改动 endTime（保留隐藏字段仅为兼容旧配置）
-    setScenarioMsg(`已校验并保存 ${events.length} 条预设弹幕（本地浏览器）；可随时开始模拟（未连接真实会话时为本地预演）。`, 'ok');
+    setScenarioMsg(`已校验并保存 ${events.length} 条预设弹幕（本地浏览器）；可随时开始（未连接真实会话时为本地预演）。`, 'ok');
     if (resetAfter) { resetSimulation(true); } else { state.events.forEach(e => e.status = 'scheduled'); renderAll(); }
   } catch (e) { setScenarioMsg(e.message, 'err'); }
 }
@@ -3337,13 +3252,6 @@ function wire() {
     parseAndApplyScenario(true);
   };
   el('btnValidate').onclick = () => { try { const ev = parseScenarioText(el('scenarioEditor').value); setScenarioMsg(`格式有效：${ev.length} 条弹幕。`, 'ok'); } catch (e) { setScenarioMsg(e.message, 'err'); } };
-  el('btnDefaultScenario').onclick = async () => {
-    if (hasRealSession()) {
-      addLog('恢复默认脚本：先统一终止真实会话并清理。');
-      await disconnectVidu(true, null, { reason: 'default_scenario', stopSimulation: true });
-    }
-    el('scenarioEditor').value = JSON.stringify(DEFAULT_SCENARIO, null, 2); const ev = parseScenarioText(JSON.stringify(DEFAULT_SCENARIO)); state.presetEvents = ev.map(e => ({ ...e, status: 'scheduled' })); state.events = ev.map(e => ({ ...e, status: 'scheduled' })); state.config.endTime = 0; el('cfgEndTime').value = 0; localStorage.setItem(storageKeys.scenario, JSON.stringify(DEFAULT_SCENARIO)); setScenarioMsg('已恢复默认一分钟脚本。', 'ok'); resetSimulation(true);
-  };
   el('btnExport').onclick = () => { const blob = new Blob([JSON.stringify(scenarioPlain(), null, 2)], {type:'application/json'}); const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = '弹幕预设.json'; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000); };
   el('btnImport').onclick = () => el('fileInput').click();
   el('fileInput').onchange = async () => {
@@ -3507,7 +3415,7 @@ function wire() {
   el('btnVoiceStub').onclick = () => {
     const text = el('voiceStubText').value.trim();
     if (!text) { setVoiceMsg('请输入一段“你说的话”作为占位转写。', 'err'); return; }
-    if (state.mode !== 'running') { setVoiceMsg('请先点击顶部「开始模拟」再发送语音焦点。', 'err'); return; }
+    if (state.mode !== 'running') { setVoiceMsg('请先点击顶部「开始」再发送语音焦点。', 'err'); return; }
     const turnId = uuid();
     let interruptSent = false;
     if (isExplicitVoiceStop(text) && (state.thinking || state.speaking)) {
@@ -3595,23 +3503,8 @@ async function setSendMode(mode, reset = true) {
 }
 function init() {
   if (FILE_PREVIEW) {
-    document.body.classList.add('preview');
-    document.querySelector('.title').textContent = 'VIDUS3Demo · 直播控制台';
-    document.querySelector('.emit .sub').textContent = '点“播放示例弹幕”体验时间线，或在手动模式开始模拟后自己发言。';
-    document.querySelector('#pane-emitter .notice').textContent = '手动模式可以输入普通弹幕、模拟付费留言，或用文字扮演现场插话。';
-    const stub = el('voiceStubText').parentElement;
-    for (const child of el('pane-emitter').children) {
-      if (child === stub) break;
-      if (!child.classList.contains('notice')) child.classList.add('server-only');
-    }
-    el('btnMicTest').parentElement.classList.add('server-only');
-    el('voiceStubText').placeholder = '插话示例：停下，我卖的是纸花';
-    el('btnWalkthrough').onclick = async () => {
-      state.presetEvents = parseScenarioText(JSON.stringify(DEFAULT_SCENARIO));
-      el('scenarioEditor').value = JSON.stringify(DEFAULT_SCENARIO, null, 2);
-      await setSendMode('timeline', true);
-      startSimulation();
-    };
+    document.body.innerHTML = '<main class="card file-entry"><h1>VIDUS3Demo</h1><p>在项目目录运行 <code>python app/console_server.py --port 8778</code>，再打开<a href="http://127.0.0.1:8778/console.html">本机直播控制台</a>。依赖安装见项目 README。</p></main>';
+    return;
   }
   loadStored(); fillEditors();
   state.asrEnabled = false;
@@ -3623,7 +3516,6 @@ function init() {
   resetSimulation(false, { allowReal: true });
   activateInputTab(initialMode === 'timeline' ? 'preset' : 'emitter');
   setScenarioMsg('预设弹幕列表沿用浏览器上次保存的脚本；外部 JSON/选题弹幕在本页导入。发射台初始发送队列为空，请先“载入到发射台发送队列”。', 'ok');
-  if (FILE_PREVIEW) return;
   checkExistingVidu();
   loadAvatarInfo();
   const topic = new URLSearchParams(location.search).get('topic');

@@ -8,6 +8,7 @@
 /app/*
 !/app/*.py
 !/app/console.html
+!/app/settings.html
 !/app/offline_tests/
 !/app/gestures/
 !/app/scenarios/
@@ -18,7 +19,6 @@
 /app/gestures/*
 !/app/gestures/gesture_library.json
 /app/scenarios/*
-!/app/scenarios/one_minute_demo.json
 !/app/scenarios/christmas_gifts_queue.json
 !/app/scenarios/christmas_to_english_timeline.json
 !/app/scenarios/english_learning_queue.json
@@ -36,4 +36,4 @@
 记录/
 !/docs/
 /docs/*
-!/docs/console-preview.png
+!/docs/live-session.jpg

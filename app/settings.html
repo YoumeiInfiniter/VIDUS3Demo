@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>服务配置 · VIDUS3Demo</title>
+  <style>
+    :root { color-scheme: light; font: 16px/1.55 system-ui, sans-serif; color: #15213a; background: #f3f6fa; }
+    body { margin: 0; }
+    main { max-width: 720px; margin: auto; padding: 28px 20px; }
+    h1 { font-size: 25px; margin: 12px 0 4px; }
+    p { margin: 8px 0; }
+    a { color: #234ec2; }
+    section, aside { background: white; border: 1px solid #dce4f1; border-radius: 10px; padding: 16px; margin: 14px 0; }
+    h2 { font-size: 17px; margin: 0 0 4px; }
+    h2 output { font-size: 13px; font-weight: 400; margin-left: 8px; color: #4b5b74; }
+    label { display: block; margin: 8px 0 4px; font-size: 14px; }
+    .row { display: flex; gap: 8px; }
+    input, button { font: inherit; padding: 7px 11px; border: 1px solid #b6c5df; border-radius: 6px; }
+    input { min-width: 0; flex: 1; }
+    button { background: #2656c6; color: white; cursor: pointer; }
+    button:disabled { opacity: .56; cursor: default; }
+    .help, #message { font-size: 14px; color: #47566e; }
+    #message[data-error="true"] { color: #a02222; }
+  </style>
+</head>
+<body>
+  <main>
+    <a href="/console.html">返回直播控制台</a>
+    <h1>服务配置</h1>
+    <p class="help">密钥保存到本机用户目录。页面只显示配置状态。保存时不发起云服务请求。</p>
+    <p id="message" role="status">正在读取本机配置…</p>
+
+    <section data-service="vidu">
+      <h2>Vidu S3-Avatar <output></output></h2>
+      <label for="vidu">Vidu API Key</label>
+      <div class="row"><input id="vidu" type="password" autocomplete="off" maxlength="1024"><button type="button" disabled>保存</button></div>
+    </section>
+    <section data-service="deepseek">
+      <h2>DeepSeek · 台词 <output></output></h2>
+      <label for="deepseek">DeepSeek API Key</label>
+      <div class="row"><input id="deepseek" type="password" autocomplete="off" maxlength="1024"><button type="button" disabled>保存</button></div>
+    </section>
+    <section data-service="dashscope">
+      <h2>阿里云百炼 · Qwen TTS / ASR <output></output></h2>
+      <label for="dashscope">DashScope API Key</label>
+      <div class="row"><input id="dashscope" type="password" autocomplete="off" maxlength="1024"><button type="button" disabled>保存</button></div>
+    </section>
+    <section data-service="volc">
+      <h2>火山引擎 · 可选豆包 TTS <output></output></h2>
+      <p class="help">启用豆包时，还需在控制台的「音色」页选择音色。</p>
+      <label for="volc">豆包语音 API Key</label>
+      <div class="row"><input id="volc" type="password" autocomplete="off" maxlength="1024"><button type="button" disabled>保存</button></div>
+    </section>
+    <aside>
+      <h2>RTC 和本机工具</h2>
+      <p>开场后浏览器使用 Vidu 返回的 RTC 入房凭证。控制台连接前会检查阿里云 RTC SDK。</p>
+      <p class="help" id="environment"></p>
+    </aside>
+  </main>
+  <script>
+    const token = document.querySelector('meta[name="console-token"]')?.content;
+    const message = document.querySelector('#message');
+    const environment = document.querySelector('#environment');
+    const serviceSections = Array.from(document.querySelectorAll('section[data-service]'));
+    let currentSettings;
+    let saving = false;
+
+    function showMessage(text, isError = false) {
+      message.textContent = text;
+      message.dataset.error = String(isError);
+    }
+
+    async function requestSettings(body) {
+      if (!token) throw new Error('请通过本机服务打开此页');
+      const options = { headers: { 'X-Console-Token': token }, cache: 'no-store' };
+      if (body) {
+        options.method = 'POST';
+        options.headers['Content-Type'] = 'application/json';
+        options.body = JSON.stringify(body);
+      }
+      const response = await fetch('/api/settings', options);
+      const result = await response.json();
+      if (!response.ok || !result.ok) throw new Error(result.error || '读取配置失败');
+      return result;
+    }
+
+    function renderSettings() {
+      if (!currentSettings) return;
+      for (const section of serviceSections) {
+        const service = section.dataset.service;
+        const fromEnvironment = service === 'volc' && currentSettings.volc_from_env;
+        const disabled = saving || !currentSettings.editable || fromEnvironment;
+        section.querySelector('input').disabled = disabled;
+        section.querySelector('button').disabled = disabled;
+        section.querySelector('output').textContent = fromEnvironment
+          ? '使用环境变量'
+          : (currentSettings.keys[service] ? '已保存' : '未配置');
+      }
+      const tts = currentSettings.tts_provider === 'volcengine' ? '豆包' : 'Qwen';
+      const webRtc = typeof window.RTCPeerConnection === 'function';
+      environment.textContent = [
+        '当前 TTS 为 ' + tts,
+        'FFmpeg ' + (currentSettings.ffmpeg ? '已安装' : '未找到'),
+        'FFprobe ' + (currentSettings.ffprobe ? '已安装' : '未找到'),
+        '浏览器 WebRTC ' + (webRtc ? '可用' : '不可用'),
+      ].join(' · ');
+    }
+
+    async function loadSettings() {
+      try {
+        currentSettings = await requestSettings();
+        renderSettings();
+        showMessage(currentSettings.editable ? '请选择要保存或更换的密钥。' : '当前有会话正在连接、运行或停止。结束后刷新本页即可修改。');
+      } catch (error) {
+        showMessage(error.message, true);
+      }
+    }
+
+    for (const section of serviceSections) {
+      const service = section.dataset.service;
+      const input = section.querySelector('input');
+      section.querySelector('button').addEventListener('click', async () => {
+        if (saving) return;
+        if (!input.value.trim()) {
+          showMessage('请先输入密钥。', true);
+          return;
+        }
+        saving = true;
+        renderSettings();
+        try {
+          currentSettings = await requestSettings({ service, key: input.value });
+          input.value = '';
+          showMessage(section.querySelector('label').textContent + ' 已保存。');
+        } catch (error) {
+          showMessage(error.message, true);
+        } finally {
+          saving = false;
+          renderSettings();
+        }
+      });
+    }
+    loadSettings();
+  </script>
+</body>
+</html>
