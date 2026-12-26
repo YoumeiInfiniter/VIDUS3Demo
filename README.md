@@ -2,7 +2,7 @@
 
 这是一个基于 Vidu S3 的数字人直播模拟系统。系统模拟了一个直播现场：浏览器端提供弹幕、预设队列和麦克风语音输入，本地服务用 DeepSeek 生成回复、用 Qwen / 豆包 TTS 合成语音，并驱动 Vidu S3-Avatar 输出实时画面与动作，形成一个可交互的模拟直播数字人场景。
 
-系统包含：弹幕与语音输入、优先级调度、固定人格与节目主线、冷场话题、主题切换、付费留言规则、同场短期记忆、动作库、音色与形象管理、下播收尾，以及场次日志归档和离线测试。
+系统包含：弹幕与语音输入、优先级调度、固定人格与节目主线、冷场话题、主题切换、付费留言规则、同场短期记忆、动作库、音色与形象管理、下播收尾，以及场次日志归档和离线测试。这些内容共同组成一个轻量的直播 Harness（调度层）。
 
 ---
 
@@ -82,93 +82,41 @@
 
 ```mermaid
 flowchart LR
-  subgraph OP["主播 / 运营端（浏览器）"]
-    INPUT["发射台<br/>手动弹幕 / 预设队列 / 麦克风语音"]
-    FOCUS["焦点选择<br/>语音 > 付费 > 普通<br/>合并 / 排队 / 过期"]
-    PROG["节目状态<br/>人格 / 主题 / 主线 / 冷场<br/>待切换主题 / 收尾"]
-    UI["控制台<br/>实时画面 / 当前焦点 / 弹幕队列 / 日志"]
-  end
-
-  subgraph LOCAL["本机 Python 服务"]
-    API["console_server.py + live_pipeline.py<br/>HTTP API / 会话与回合状态机"]
-    LLM["llm_client.py<br/>DeepSeek"]
-    TTS["qwen_tts.py / volc_tts.py<br/>分句流式合成"]
-    GEST["gesture_library.py<br/>动作档案 / 冷却 / 避让"]
-    ASR["asr_omni.py<br/>语音转写"]
-    STORE["本机配置与归档<br/>API Key / 场次日志"]
-  end
-
-  subgraph EXT["外部服务"]
-    VIDU["Vidu S3-Avatar<br/>会话 / WebSocket / 实时画面"]
-    RTC["Vidu ARTC<br/>托管 RTC 房间"]
-  end
-
-  INPUT --> FOCUS
-  PROG --> FOCUS
-  INPUT -->|"POST /api/voice"| ASR
-  ASR -->|"转写文本注入语音焦点"| INPUT
-  FOCUS -->|"POST /api/turn（focus + config + IDs）"| API
-  API --> LLM --> API
-  API --> GEST
-  API --> TTS
-  TTS -->|"PCM 音频"| API
-  API <-->|"WebSocket：动作 / 文本 / PCM / 打断"| VIDU
-  VIDU --> RTC
-  RTC -->|"RTC 订阅音画"| UI
-  API --> STORE
-  API <-->|"轮询 /api/vidu/playback"| UI
+  I["输入<br/>弹幕 · 付费留言 · 麦克风"] --> C["直播控制台<br/>优先级选择 · 节目主线"]
+  C --> S["本机服务<br/>台词生成 · 语音合成 · 回合调度"]
+  S --> V["Vidu S3<br/>数字人画面与动作"]
+  V --> O["RTC 输出<br/>在控制台里看到 / 听到"]
+  S --> L["本地日志与场次归档"]
 ```
 
-**分工理由**：
+- **直播控制台**：把观众输入整理成「这一轮回应谁」，同时管理主题、主线、冷场和收尾。
+- **本机服务**：调用 DeepSeek 生成台词、Qwen / 豆包 TTS 合成语音，控制动作和语音的发送顺序，并处理打断与结束。
+- **Vidu S3**：把台词、动作和语音变成实时数字人画面，通过 RTC 返回控制台。
+- **日志与归档**：记录每轮焦点、回复、动作、播放和计费，方便复盘。
 
-- **浏览器端**负责看得见的调度：弹幕队列、焦点选择、优先级、合并、冷场计时、主题切换和收尾按钮。这样运营者能直接看到「为什么选了这条」，也方便本地调试和离线预演。
-- **本机 Python 服务**负责不能出错的链路：会话创建/挂断/`ended` 核对、回合取消、LLM/TTS 调用、Vidu WebSocket 发送、播放状态、日志与场次归档。
-- **Vidu**负责数字人会话语义之外的画面、口型与部分动作；RTC 让浏览器作为观众订阅音画，操作者的麦克风走独立的 ASR 接口，不把控制信令和观看画面混在一起。
-
-### 3.2 一次回复的时序
+### 3.2 一次回复怎么发生
 
 ```mermaid
 sequenceDiagram
-  participant C as 浏览器控制台
-  participant S as 本机 Python 服务
-  participant M as DeepSeek
-  participant T as Qwen / 豆包 TTS
-  participant V as Vidu Avatar
-
-  C->>C: 选焦点（语音 > 付费 > 普通；相似合并；过期丢弃）
-  C->>S: POST /api/turn（focus + config + session/turn ID）
-  Note over S: 处理前先发一个轻微思考动作（若当前无播放）
-  S->>M: 系统提示词 + 最近 24 条历史 + 当前焦点
-  M-->>S: JSON：say / action / emotion / motion / gesture
-  S->>T: 先合成首句
-  T-->>S: 首句 PCM
-  S->>V: type9 动作 + type10 文本 + 首段 PCM
-  S-->>C: 回合已开始（首段已发送）
-  loop 后续句子与播放并行
-    S->>T: 提前合成下一句
-    T-->>S: 下一句 PCM
-    S->>V: 续发 PCM
-  end
-  loop 播放期间
-    C->>S: GET /api/vidu/playback（约 250ms）
-    S-->>C: current / last_playback
-  end
-  S-->>C: last_playback 标记本轮 sent / interrupted
-  C->>C: 立即选下一条；若无输入则进入待机 / 冷场计时
+  participant C as 直播控制台
+  participant S as 本机服务
+  participant V as Vidu S3
+  participant A as 观众
+  C->>S: 发起本轮：当前焦点 + 节目状态
+  S->>S: 生成台词，合成语音
+  S->>V: 发送动作、文本和语音
+  V-->>A: 实时画面与声音
+  S-->>C: 本轮语音发送完毕
+  C->>C: 立即接下一条 / 进入待机或收尾
 ```
 
-几个关键点：
-
-- **首句先发**：先合成首句立即播放，后续句子在后台并行合成，播放队列续发，减少等待。
-- **动作与首段音频对齐**：动作不会比声音早几秒，也不会只写在台词里不做；动作库负责过滤和防重复。
-- **播放结束由后端确认**：浏览器根据后端返回的实际播放状态判断本轮是否发完，减少「声音停了但画面还在等」或「提前切下一条」；后端状态不可用时有兜底。
-- **回合与会话 ID**：旧回合的迟到回复、旧会话的音频不会污染新场；打断/取消有单独路径。
+一句话理解：**控制台选一条，服务生成并送出去，Vidu 表现出来；确认说完后，控制台马上处理下一条。** 没有新输入时进入待机，到了设定时间可以自动起话题；需要结束时走收尾流程。
 
 ### 3.3 实时截图
 
 ![真实测试中接收弹幕并播报回复的控制台](docs/live-session.jpg)
 
-*截图来自 12 月 25 日真实会话：中间是 Vidu 实时画面；右侧可以看到待处理、回复期间排队、已选中的候选弹幕；下方是当前焦点（付费优先级）和 DeepSeek + TTS 回复。截图时出现了多条付费/普通弹幕等待调度，能直观看到控制台与真实画面的关系。*
+*12 月 25 日真实会话截帧：中间是 Vidu 实时画面，右侧是弹幕队列与选中状态，下方是当前焦点和回复。截图中的形象与音色为测试素材。*
 
 ## 4. 功能清单
 
