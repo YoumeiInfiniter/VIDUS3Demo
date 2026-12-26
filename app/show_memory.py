@@ -43,10 +43,20 @@ def _terms(text):
     return {w[i:i+2] for w in re.findall(r"\w+", text.lower()) for i in range(len(w)-1)}
 
 
+def _excerpt(text, limit):
+    if len(text) <= limit:
+        return text
+    # Prefer a complete clause with a correction, pending step or personal event.
+    parts = [s for s in re.split(r"(?<=[。！？；])", text) if s.strip()]
+    def rank(s):
+        return (bool(CORRECTION.search(s)), bool(re.search("下一步|还没|记得|第一次|最怕|不能|约定", s)), len(s))
+    return max(parts, key=rank, default=text)[:limit]
+
+
 def _local(row):
     # Split roles even when the host made a joke about the viewer.
-    return {"id": row["id"], "viewer": row["inputs"][0]["text"][:80],
-            "host": row["host"][:64]}
+    return {"id": row["id"], "viewer": _excerpt(row["inputs"][0]["text"], 80),
+            "host": _excerpt(row["host"], 64)}
 
 
 def summary_messages(rows):
@@ -211,7 +221,7 @@ class ShowMemory:
                 if not same and any(v["speaker"] == e["speaker"] for v in inputs):
                     continue  # same nickname, different or missing stable ID
                 overlap = len(terms & self._terms[i])
-                if not same and i not in anchors and overlap < 2:
+                if not same and i not in anchors and (overlap < 2 or not RETURN.search(text)):
                     continue
                 if row["status"] != "sent" and not same:
                     continue

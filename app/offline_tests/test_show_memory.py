@@ -1,0 +1,151 @@
+"""Regression coverage for memory selection, cancellation, and real engine wiring."""
+import json
+import threading
+import unittest
+
+from test_live_pipeline_v01 import EngineTestBase, wait_until
+from memory_replay import config, focus, replay, scene
+from show_memory import ShowMemory, compose_messages
+
+
+def text(memory, event, topic="演出准备"):
+    messages, _, _ = compose_messages(memory, event, config(topic))
+    return "\n".join(m["content"] for m in messages[1:])
+
+
+def feed(memory, first, last):
+    for i in range(first, last+1):
+        memory.finish(i, *scene(i))
+
+
+class SelectionTests(unittest.TestCase):
+    def test_sixty_turns_against_old_window(self):
+        mem, rows = replay()
+        self.assertEqual(rows[-1]["seconds"], 1800)
+        for i, source, clue in [(41, 1, "鼓手"), (51, 10, "红色长笛"), (60, 18, "晴天")]:
+            case = rows[i-1]
+            self.assertEqual(len(case["old"]["messages"]), 26)
+            self.assertEqual(len(case["new"]["messages"]), 14)
+            self.assertNotIn(clue, str(case["old"]["messages"]))
+            self.assertIn(clue, str(case["new"]["messages"]))
+            self.assertEqual(case["new"]["sources"][0]["source"], source)
+            self.assertNotIn("蓝色手风琴", str(case["new"]["messages"]))
+        self.assertNotIn("本场历史引文", str(mem.history))
+        self.assertEqual(mem.export()["invalid"], [2])
+
+    def test_generic_chatter_needs_a_return_cue_for_other_viewers(self):
+        mem, rows = replay()
+        self.assertFalse(rows[39]["new"]["sources"])
+        self.assertIn("纸花", text(mem, focus("路过", "之前漏雨伞的事呢？")))
+
+    def test_local_digest_preserves_a_late_correction(self):
+        m = ShowMemory("A")
+        m.finish(1, focus("小鹿", "前面很多寒暄。" * 20 + "更正一下，我负责灯光。"),
+                 {}, "sent", "收到。")
+        feed(m, 2, 9)
+        self.assertTrue(m.settle_for_replay())
+        self.assertEqual(m.export()["notes"][0]["viewer"], "更正一下，我负责灯光。")
+        self.assertIn("负责灯光", text(m, focus("小鹿", "我要干什么来着？")))
+
+    def test_closed_show_and_new_show(self):
+        m, _ = replay(count=20)
+        saved = m.export(close=True)
+        m.finish(21, *scene(21))
+        self.assertEqual(m.export(), saved)
+        fresh = ShowMemory("B")
+        self.assertNotIn("鼓手", text(fresh, scene(41)[0]))
+        self.assertFalse(fresh.export()["events"])
+
+    def test_only_inputs_survive_interruption_and_failure(self):
+        m, _ = replay(count=30)
+        for name, status, excluded in (("橙子", "interrupted", "唱完了"), ("文文", "failed", "大象")):
+            v = text(m, focus(name, "前面办完了吗？"))
+            self.assertIn(status, v)
+            self.assertNotIn(excluded, v)
+            self.assertNotIn(excluded, str(m.export()))
+        self.assertIn("未证实履约", text(m, focus("橙子", "办完了吗？")))
+
+    def test_identity_scope_before_and_after_window(self):
+        m = ShowMemory("A")
+        m.finish(1, focus("同名", "我有一只白猫叫雪糕", "a"), {}, "sent", "小雪糕好呀")
+        for _ in range(2):
+            self.assertNotIn("雪糕", text(m, focus("同名", "我养什么？", "b")))
+            self.assertIn("雪糕", text(m, focus("新昵称", "我养什么？", "a")))
+            feed(m, 2, 9)
+
+    def test_pending_digest_does_not_block_or_undo_correction(self):
+        started, release = threading.Event(), threading.Event()
+
+        def delayed(messages):
+            started.set()
+            release.wait(10)
+            return json.loads(messages[-1]["content"])
+
+        m = ShowMemory("A", delayed)
+        feed(m, 1, 8)
+        self.assertTrue(started.wait(1))
+        try:
+            feed(m, 9, 18)
+            self.assertIn("鼓手", text(m, scene(41)[0]))
+            self.assertIn("红色长笛", text(m, scene(51)[0]))
+            self.assertNotIn("蓝色手风琴", text(m, scene(51)[0]))
+            self.assertFalse(release.is_set())
+            self.assertEqual(m.batches[0]["state"], "busy_local")
+        finally:
+            release.set()
+        self.assertTrue(m.settle_for_replay(1))
+        self.assertNotIn(2, [x["id"] for x in m.export()["notes"]])
+        self.assertNotIn("蓝色手风琴", text(m, scene(51)[0]))
+
+    def test_failing_digest(self):
+        def fail(_):
+            raise TimeoutError()
+        m, _ = replay(fail, 20)
+        self.assertEqual(m.batches[0]["state"], "failed_local")
+        self.assertIn("鼓手", text(m, scene(41)[0]))
+
+    def test_reject_ungrounded_digest_and_duplicate(self):
+        m, _ = replay(lambda _: [{"id": 1, "viewer": "她有乐队", "host": "忘了"}], 20)
+        m.finish(1, focus("米粒", "改口"), {}, "sent", "替换")
+        self.assertEqual(len(m.export()["events"]), 20)
+        self.assertNotIn("她有乐队", text(m, scene(41)[0]))
+        self.assertIn("鼓手", text(m, scene(41)[0]))
+
+    def test_recall_uses_verified_excerpt(self):
+        m, _ = replay(lambda _: [{"id": 1, "viewer": "最怕突然忘和弦", "host": "看鼓手"}], 20)
+        self.assertEqual(m.batches[0]["accepted"], [1])
+        refs = compose_messages(m, scene(41)[0], {})[2]
+        self.assertEqual(refs[0]["host_quote"], "看鼓手")
+        self.assertEqual(refs[0]["viewer_quote"], "最怕突然忘和弦")
+
+    def test_voice_and_internal_fields_do_not_become_viewer_facts(self):
+        m = ShowMemory("A")
+        e = focus("米粒", "切换到茶馆")
+        e.update(kind="voice", reason="内部权重 300")
+        m.finish(1, e, {}, "sent", "好")
+        feed(m, 2, 9)
+        self.assertNotIn("茶馆", text(m, scene(41)[0]))
+        self.assertNotIn("内部权重", str(m.export()))
+        self.assertEqual(compose_messages(m, {"kind":"closing"}, {})[2], [])
+
+
+class EngineMemoryTests(EngineTestBase):
+    def test_both_playback_paths_and_archive(self):
+        for streaming in (True, False):
+            with self.subTest(streaming=streaming):
+                eng, _, llm, _, root = self.make(streaming_tts=streaming)
+                sid = eng.start(request_id="start", client_id="page")["session_id"]
+                m = eng._session.memory
+                feed(m, 1, 20)
+                eng._session.turn_seq = 20
+                res = eng.turn(scene(41)[0], config("深夜食堂"), session_id=sid,
+                               request_id="probe", turn_id="t")
+                self.assertTrue(res["ok"], res)
+                self.assertIn("鼓手", llm.calls[-1][-1]["content"])
+                self.assertTrue(wait_until(lambda: eng.playback_state()["last"] is not None))
+                self.assertEqual(eng.playback_state()["last"]["status"], "sent")
+                self.assertTrue(eng.stop("done", session_id=sid)["ended"])
+                path = next((root/"rec"/"场次").glob("*/memory.json"))
+                saved = json.loads(path.read_text())
+                self.assertEqual(saved["show_id"], sid)
+                self.assertEqual(saved["events"][-1]["host"], res["say"])

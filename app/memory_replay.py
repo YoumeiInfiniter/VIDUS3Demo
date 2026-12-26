@@ -112,6 +112,9 @@ def main():
     if args.ask:
         row, _ = inspect_turn(memory, focus(args.speaker, args.ask), scene(args.before)[1])
         data["query"] = row
+        print(f"第 {args.before} 轮前 · {args.speaker}「{args.ask}」")
+        print(f"旧版 {row['old']['chars']} 字符 · 新版 {row['new']['chars']} 字符")
+        print("新版额外召回的历史片段（空列表表示只使用近期对话）")
         print(json.dumps(row if args.full else row["new"]["sources"], ensure_ascii=False, indent=2))
     else:
         evidence(turns)
@@ -120,6 +123,8 @@ def main():
     if args.review:
         print("\n已保存的模型原答 · 独立对照，未回写固定剧情")
         for case in json.loads(args.review.read_text(encoding="utf-8")):
+            if case.get("format"):
+                print(case["format"])
             print(f"\n{case['turn']} · {case['question']}\n旧  {case['old']}\n新  {case['new']}")
     if args.out:
         args.out.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")

@@ -29,7 +29,7 @@ from pathlib import Path
 import websocket
 
 from llm_client import LLMClient
-from show_prompt import ACTION_TEXT, _sanitize_config, _extract_strict_reply
+from show_prompt import ACTION_TEXT, _extract_strict_reply
 from show_memory import ShowMemory, compose_messages
 from qwen_tts import synthesize_qwen, DEFAULT_KEY as TTS_KEY
 from volc_tts import synthesize_volc
@@ -557,7 +557,10 @@ class LiveEngine:
             folder.mkdir(parents=True, exist_ok=True)
             memory = meta.pop("memory", None)
             if memory:
-                _atomic_write_json(folder / "memory.json", _scrub_obj(memory))
+                try:
+                    _atomic_write_json(folder / "memory.json", _scrub_obj(memory))
+                except OSError:
+                    rows.append({"event": "memory_archive_failed", "session_id": sid})
             show_config = meta.get("show_config") or {}
             session_meta = {
                 "session_id": sid,
@@ -1044,6 +1047,9 @@ class LiveEngine:
         session.pending_turns.clear()
         if session.playback is not None:
             session.playback["cancel"].set()
+            playing = session.playback.get("context")
+            if playing:
+                self._remember_playback(playing, "interrupted")
         session.active_ctx = None
         session.active_turn_id = None
         return session.epoch, False
@@ -1346,6 +1352,9 @@ class LiveEngine:
         session.pending_turns.clear()
         if session.playback is not None:
             session.playback["cancel"].set()
+            playing = session.playback.get("context")
+            if playing:
+                self._remember_playback(playing, "interrupted")
         session.active_ctx = None
         session.active_turn_id = None
 
@@ -2704,9 +2713,8 @@ class LiveEngine:
             return self._canceled_result(ctx)
         if self._thinking_action:
             self._send_thinking_action(ctx)
-        config = _sanitize_config(ctx.config)
         messages, ctx.user_prompt, refs = compose_messages(
-            session.memory, focus, config, getattr(session, "gesture_profile", None))
+            session.memory, focus, ctx.config, getattr(session, "gesture_profile", None))
         if not self._ctx_valid(ctx):
             return self._canceled_result(ctx)
         if refs:
@@ -2932,6 +2940,7 @@ class LiveEngine:
                 "turn_id": ctx.turn_id, "cancel": ctx.cancel, "total_bytes": len(pcm), "sent_bytes": 0,
                 "started_mono": self._clock(), "status": "starting",
             }
+            playback["context"] = ctx
             session.playback = playback
             play_thread = threading.Thread(target=self._stream_pcm, args=(ctx, pcm, playback, audio_duration), name=f"vidu-play-{session.session_id[:6]}", daemon=True)
             playback["thread"] = play_thread
@@ -3057,6 +3066,7 @@ class LiveEngine:
                 "turn_id": ctx.turn_id, "cancel": ctx.cancel, "total_bytes": len(first_pcm), "sent_bytes": 0,
                 "started_mono": self._clock(), "status": "starting", "streaming_tts": True,
             }
+            playback["context"] = ctx
             session.playback = playback
             play_thread = threading.Thread(
                 target=self._stream_pcm_segments,
