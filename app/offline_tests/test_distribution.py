@@ -1,0 +1,72 @@
+"""发行版的配置、会话核对与本地服务边界。所有数据均来自临时目录。"""
+import sys
+import tempfile
+import threading
+import unittest
+import urllib.error
+import urllib.request
+from pathlib import Path
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from fake_providers import ensure_isolated_env, install_network_guard
+
+ensure_isolated_env()
+install_network_guard()
+
+import console_server
+import live_pipeline as lp
+
+
+class DistributionTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.tmp = Path(directory.name)
+        self.engine = lp.LiveEngine(
+            cache_root=self.tmp, record_dir=self.tmp / "logs",
+            image_file=self.tmp / "missing.png", deepseek_key=self.tmp / "missing.key",
+            tts_key=self.tmp / "missing.tts", voice_file=self.tmp / "voice.txt",
+        )
+
+    def test_missing_credentials_do_not_create_or_lock_session(self):
+        with patch.object(lp, "create_session") as create:
+            with self.assertRaises(lp.LiveError) as exc:
+                self.engine.start()
+        self.assertEqual(exc.exception.code, "preflight")
+        self.assertFalse(create.called)
+        self.assertFalse((self.tmp / "live_pending.json").exists())
+        self.assertEqual(self.engine.snapshot()["state"], "idle")
+
+    def test_query_rejects_other_session_even_if_ended(self):
+        self.engine._get_live_fn = lambda *a, **k: (200, {"live": {"id": "other", "status": "ended"}})
+        result = self.engine._query_remote("original")
+        self.assertFalse(result["valid"])
+        self.assertEqual(result["error"], "live_id_mismatch")
+
+    def test_local_abandonment_does_not_report_remote_ended(self):
+        with self.engine._lock:
+            self.engine._pending = self.engine._new_pending("id", "", "unknown", status="unknown")
+            self.engine._state = "pending"
+            self.engine._persist_pending_locked()
+        result = self.engine.abandon_unconfirmed_creation()
+        self.assertTrue(result["abandoned"])
+        self.assertEqual(result["state"], "idle")
+        self.assertNotEqual(result["status"], "ended")
+
+    def test_http_only_injects_rtc_on_the_local_server(self):
+        server = console_server.create_server("127.0.0.1", 0, engine=self.engine)
+        self.addCleanup(server.server_close)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(thread.join, 1)
+        self.addCleanup(server.shutdown)
+        base = f"http://127.0.0.1:{server.server_port}"
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        self.assertNotIn("aliyun-rtc-sdk.js", (console_server.HERE / "console.html").read_text())
+        with opener.open(base + "/console.html", timeout=3) as resp:
+            self.assertIn(b"aliyun-rtc-sdk.js", resp.read())
+        req = urllib.request.Request(base + "/api/vidu/stop", data=b"", headers={"Origin": "https://example.invalid"})
+        with self.assertRaises(urllib.error.HTTPError) as exc:
+            opener.open(req, timeout=3)
+        self.assertEqual(exc.exception.code, 403)

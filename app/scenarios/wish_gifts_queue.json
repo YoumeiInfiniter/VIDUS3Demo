@@ -1,0 +1,184 @@
+[
+  {
+    "speaker": "米粒",
+    "text": "大家最希望收到什么礼物？认真点说。",
+    "kind": "normal"
+  },
+  {
+    "speaker": "老周",
+    "text": "我希望能收到一个趁手的工具箱。",
+    "kind": "normal"
+  },
+  {
+    "speaker": "阿柚",
+    "text": "我想要一个拍立得，记录圣诞节和朋友的照片。",
+    "kind": "normal"
+  },
+  {
+    "speaker": "可乐",
+    "text": "拍立得相纸是长期开销哈哈。",
+    "kind": "normal"
+  },
+  {
+    "speaker": "路人甲",
+    "text": "我的心愿是显卡，但钱包不同意。",
+    "kind": "normal"
+  },
+  {
+    "speaker": "路人乙",
+    "text": "我想要一个不用早起上班的圣诞礼物。",
+    "kind": "normal"
+  },
+  {
+    "speaker": "老周",
+    "text": "说正经的，如果是送给伴侣，我觉得手表或者项链比较有意义。",
+    "kind": "paid",
+    "amount": 80
+  },
+  {
+    "speaker": "米粒",
+    "text": "我觉得能记住对方喜欢什么，比贵更重要。",
+    "kind": "normal"
+  },
+  {
+    "speaker": "酒酒",
+    "text": "我希望能收到一整套喜欢的漫画。",
+    "kind": "normal"
+  },
+  {
+    "speaker": "可乐",
+    "text": "我想要演唱会门票！",
+    "kind": "normal"
+  },
+  {
+    "speaker": "阿柚",
+    "text": "演唱会门票确实比什么摆件都强。",
+    "kind": "normal"
+  },
+  {
+    "speaker": "路人丁",
+    "text": "我希望能收到一张手写贺卡，加一顿好吃的。",
+    "kind": "normal"
+  },
+  {
+    "speaker": "小满",
+    "text": "自己做的礼物真的更特别。",
+    "kind": "normal"
+  },
+  {
+    "speaker": "路人甲",
+    "text": "我希望收到一本英语原版小说，顺便挑战一下自己。",
+    "kind": "normal"
+  },
+  {
+    "speaker": "老周",
+    "text": "英语书？圣诞礼物送这个要有被打的准备。",
+    "kind": "normal"
+  },
+  {
+    "speaker": "米粒",
+    "text": "那如果是喜欢学英语的人，会觉得很开心吧。",
+    "kind": "normal"
+  },
+  {
+    "speaker": "路人乙",
+    "text": "我认真希望收到英语口语课，最好带外教陪练。",
+    "kind": "normal"
+  },
+  {
+    "speaker": "可乐",
+    "text": "你这个愿望很上进的，圣诞老人得加班。",
+    "kind": "normal"
+  },
+  {
+    "speaker": "阿柚",
+    "text": "我最想要的是耳机，降噪的，世界都安静了。",
+    "kind": "normal"
+  },
+  {
+    "speaker": "路人丙",
+    "text": "我想要一只小猫，但房东不让养。",
+    "kind": "normal"
+  },
+  {
+    "speaker": "路人甲",
+    "text": "猫猫这么可爱，谁能拒绝。",
+    "kind": "normal"
+  },
+  {
+    "speaker": "老周",
+    "text": "送宠物可得想清楚，不是一时兴起。",
+    "kind": "paid",
+    "amount": 40
+  },
+  {
+    "speaker": "米粒",
+    "text": "你们有没有收到过最难忘的礼物？",
+    "kind": "normal"
+  },
+  {
+    "speaker": "酒酒",
+    "text": "我收到过朋友手写的信，到现在还留着。",
+    "kind": "normal"
+  },
+  {
+    "speaker": "路人丁",
+    "text": "我收到过一张彩票，中了五块钱。",
+    "kind": "normal"
+  },
+  {
+    "speaker": "阿柚",
+    "text": "哈哈哈五块钱也是钱。",
+    "kind": "normal"
+  },
+  {
+    "speaker": "可乐",
+    "text": "我最想要的是一个假期，谁送我都行。",
+    "kind": "normal"
+  },
+  {
+    "speaker": "小满",
+    "text": "我想收到一张自己做的圣诞饼干。",
+    "kind": "normal"
+  },
+  {
+    "speaker": "路人乙",
+    "text": "你们有没有那种小时候想要、现在也想要的礼物？",
+    "kind": "normal"
+  },
+  {
+    "speaker": "阿柚",
+    "text": "小时候想要游戏机，现在也想要。",
+    "kind": "normal"
+  },
+  {
+    "speaker": "米粒",
+    "text": "我最希望收到的礼物，其实是被认真听我说话。",
+    "kind": "normal"
+  },
+  {
+    "speaker": "老周",
+    "text": "这句话有点戳人。",
+    "kind": "normal"
+  },
+  {
+    "speaker": "酒酒",
+    "text": "所以礼物不一定要贵，合适最重要。",
+    "kind": "normal"
+  },
+  {
+    "speaker": "路人甲",
+    "text": "那大家今年准备送别人什么礼物？",
+    "kind": "normal"
+  },
+  {
+    "speaker": "小满",
+    "text": "我准备给朋友做一张手工贺卡。",
+    "kind": "normal"
+  },
+  {
+    "speaker": "可乐",
+    "text": "我准备请朋友吃顿好的，简单直接。",
+    "kind": "normal"
+  }
+]

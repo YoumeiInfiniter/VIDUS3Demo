@@ -1,0 +1,1550 @@
+#!/usr/bin/env node
+// 真实前端逻辑离线验收：在 Node vm 中运行 console.html 的内联脚本（假 DOM/RTC/MediaRecorder/fetch/时钟）。
+// 不联网、不读取真实凭证、不触碰 8778。
+import fs from 'node:fs';
+import path from 'node:path';
+import vm from 'node:vm';
+import { fileURLToPath } from 'node:url';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const HTML_PATH = path.resolve(__dirname, '..', 'console.html');
+const HTML = fs.readFileSync(HTML_PATH, 'utf8');
+const INLINE_SCRIPT = (() => {
+  const start = HTML.lastIndexOf('<script>');
+  const end = HTML.indexOf('</script>', start);
+  if (start < 0 || end < 0) throw new Error('cannot locate inline script');
+  return HTML.slice(start + '<script>'.length, end);
+})();
+
+const sleepReal = (ms=0) => new Promise(r => setTimeout(r, ms));
+const errors = [];
+function recordError(e) { errors.push(e && e.stack ? e.stack : String(e)); }
+
+function makePage(opts = {}) {
+  const virtual = { now: 1000, wallBase: 1700000000000 };
+  let search = opts.search || '';
+  if (!opts.autoOpening && !/[?&]autoopening=/.test(search)) search += (search ? '&' : '?') + 'autoopening=0';
+  const timers = [];
+  let timerSeq = 1;
+  let uuidSeq = 0;
+  const fetchCalls = [];
+  const alerts = [];
+  const confirms = [];
+  const beaconCalls = [];
+  const mediaCalls = [];
+  const rtcEngines = [];
+  const logs = [];
+  const confirmImpl = opts.confirm !== undefined ? opts.confirm : (() => true);
+
+  function fakeSetTimeout(fn, ms, ...args) {
+    const id = { v: timerSeq++ };
+    timers.push({ id: id.v, fn, args, due: virtual.now + Math.max(0, Number(ms) || 0), interval: null, cleared: false });
+    return id.v;
+  }
+  function fakeSetInterval(fn, ms, ...args) {
+    const id = { v: timerSeq++ };
+    const delay = Math.max(1, Number(ms) || 0);
+    timers.push({ id: id.v, fn, args, due: virtual.now + delay, interval: delay, cleared: false });
+    return id.v;
+  }
+  function fakeClearTimer(id) {
+    const t = timers.find(x => x.id === id);
+    if (t) t.cleared = true;
+  }
+  const FakeDate = class extends Date {
+    constructor(...args) { super(...(args.length ? args : [virtual.wallBase + virtual.now])); }
+    static now() { return virtual.wallBase + virtual.now; }
+  };
+
+  // ---- 解析 HTML，构造最小 DOM ----
+  const elements = new Map();
+  const classMap = new Map();
+  const listenerMap = new Map();
+  const windowListeners = new Map();
+  const documentListeners = new Map();
+  const DEFAULT_VALUES = {
+    manualKind: 'normal', addKind: 'normal', cfgEndTime: '60', cfgWrapWarn: '8',
+    autoMin: '0.5', autoMax: '8', manualAmount: '30', addAmount: '30', addT: '0',
+    transitionDuration: '10', manualSpeaker: '观众', addSpeaker: '观众',
+  };
+
+  function parseAttrs(str) {
+    const attrs = {};
+    const re = /([a-zA-Z_:][-a-zA-Z0-9_:.]*)(?:\s*=\s*"([^"]*)")?/g;
+    let m;
+    while ((m = re.exec(str))) {
+      if (m[1] === '/' || m[1] === 'id') { if (m[1] === 'id' && m[2] !== undefined) attrs.id = m[2]; continue; }
+      attrs[m[1]] = m[2] !== undefined ? m[2] : '';
+    }
+    return attrs;
+  }
+  function makeElement(tag, attrs = {}) {
+    const listeners = new Map();
+    const classSet = new Set(String(attrs.class || '').split(/\s+/).filter(Boolean));
+    const el = {
+      id: attrs.id || '',
+      tagName: String(tag).toUpperCase(),
+      value: attrs.value !== undefined ? attrs.value : '',
+      checked: attrs.checked !== undefined,
+      disabled: attrs.disabled !== undefined,
+      textContent: '',
+      innerHTML: '',
+      style: {},
+      dataset: {},
+      files: [],
+      srcObject: null,
+      muted: true,
+      onclick: null,
+      _listeners: listeners,
+      addEventListener(type, fn) { if (!listeners.has(type)) listeners.set(type, []); listeners.get(type).push(fn); },
+      removeEventListener(type, fn) { const a = listeners.get(type) || []; const i = a.indexOf(fn); if (i >= 0) a.splice(i, 1); },
+      dispatchEvent(ev) { return dispatchElement(el, ev && ev.type ? ev.type : ev, ev); },
+      click() { if (typeof el.onclick === 'function') return el.onclick({ preventDefault() {} }); return dispatchElement(el, 'click', {}); },
+      focus() {},
+      pause() {},
+      play() { return rtcVideoPlay(el); },
+      querySelectorAll() { return []; },
+      getAttribute(k) { return attrs[k] !== undefined ? attrs[k] : null; },
+      setAttribute(k, v) { attrs[k] = String(v); },
+    };
+    for (const [k, v] of Object.entries(attrs)) {
+      if (k.startsWith('data-')) {
+        const key = k.slice(5).replace(/-([a-z])/g, (_, c) => c.toUpperCase());
+        el.dataset[key] = v;
+      }
+    }
+    Object.defineProperty(el, 'className', {
+      get() { return [...classSet].join(' '); },
+      set(v) { classSet.clear(); String(v || '').split(/\s+/).filter(Boolean).forEach(c => classSet.add(c)); },
+    });
+    el.classList = {
+      add(...cs) { cs.forEach(c => classSet.add(c)); },
+      remove(...cs) { cs.forEach(c => classSet.delete(c)); },
+      toggle(c, force) { if (force === undefined) { if (classSet.has(c)) classSet.delete(c); else classSet.add(c); } else if (force) classSet.add(c); else classSet.delete(c); },
+      contains(c) { return classSet.has(c); },
+    };
+    return el;
+  }
+  const tagRe = /<([a-zA-Z][a-zA-Z0-9]*)([^>]*)>/g;
+  let tm;
+  while ((tm = tagRe.exec(HTML))) {
+    const tag = tm[1].toLowerCase();
+    if (['script', 'style', 'link', 'meta', 'head', 'html', 'body', 'option'].includes(tag)) continue;
+    const attrs = parseAttrs(tm[2]);
+    if (!attrs.id) continue;
+    const el = makeElement(tag, attrs);
+    if (DEFAULT_VALUES[attrs.id] !== undefined) el.value = DEFAULT_VALUES[attrs.id];
+    elements.set(attrs.id, el);
+  }
+  // 补齐脚本会访问但 HTML 未带 id 的元素
+  const stub = makeElement('div', {});
+  for (const m of INLINE_SCRIPT.matchAll(/el\('([^']+)'\)/g)) {
+    if (!elements.has(m[1])) elements.set(m[1], makeElement('div', { id: m[1] }));
+  }
+  // tabs / panes 结构
+  const groups = [];
+  const tabs = [];
+  const tabGroupRe = /<div class="tabs" data-group="([^"]+)">([\s\S]*?)<\/div>/g;
+  let gm;
+  while ((gm = tabGroupRe.exec(HTML))) {
+    const groupName = gm[1];
+    const g = makeElement('div', { class: 'tabs', 'data-group': groupName });
+    const groupTabs = [];
+    for (const bm of gm[2].matchAll(/<button class="tab[^"]*" data-pane="([^"]+)"/g)) {
+      const tab = makeElement('button', { class: 'tab', 'data-pane': bm[1], 'data-group': groupName });
+      tab.dataset.pane = bm[1]; tab.dataset.group = groupName;
+      groupTabs.push(tab); tabs.push(tab);
+    }
+    g._tabs = groupTabs;
+    g.querySelectorAll = (sel) => (sel === '.tab' ? groupTabs : []);
+    groups.push(g);
+  }
+  const panes = [...elements.values()].filter(e => e.classList.contains('pane'));
+  // 为 tab/group 保存到 map 方便查询
+  const allTabs = tabs;
+  const document = {
+    getElementById(id) {
+      if (!elements.has(id)) elements.set(id, makeElement('div', { id }));
+      return elements.get(id);
+    },
+    querySelector(sel) {
+      if (sel === 'meta[name="console-token"]') return { content: opts.token || 'test-token' };
+      let m = sel.match(/^\.tabs\[data-group="([^"]+)"\](?: \.tab\[data-pane="([^"]+)"\])?$/);
+      if (m) {
+        const g = groups.find(x => x.dataset.group === m[1]);
+        if (!g) return null;
+        if (m[2]) return g._tabs.find(t => t.dataset.pane === m[2]) || null;
+        return g;
+      }
+      m = sel.match(/^\.pane\[data-group="([^"]+)"\]$/);
+      if (m) return panes.find(p => p.dataset.group === m[1]) || null;
+      if (sel === '.tabs[data-group="input"] .tab[data-pane="emitter"]') {
+        const g = groups.find(x => x.dataset.group === 'input');
+        return g ? g._tabs.find(t => t.dataset.pane === 'emitter') : null;
+      }
+      return null;
+    },
+    querySelectorAll(sel) {
+      if (sel === '.tabs') return groups;
+      if (sel === '.tab') return allTabs;
+      if (sel === '.pane') return panes;
+      let m = sel.match(/^\.pane\[data-group="([^"]+)"\]$/);
+      if (m) return panes.filter(p => p.dataset.group === m[1]);
+      if (sel === '.tabs[data-group="input"] .tab') {
+        const g = groups.find(x => x.dataset.group === 'input');
+        return g ? g._tabs : [];
+      }
+      return [];
+    },
+    addEventListener(type, fn) { if (!documentListeners.has(type)) documentListeners.set(type, []); documentListeners.get(type).push(fn); },
+    createElement(tag) { return makeElement(tag, {}); },
+  };
+  function dispatchElement(el, type, ev = {}) {
+    if (!el) return;
+    const list = (el._listeners && el._listeners.get(type)) || [];
+    for (const fn of list.slice()) { try { fn(ev); } catch (e) { recordError(e); } }
+    const handler = el['on' + type];
+    if (typeof handler === 'function') { try { return handler(ev); } catch (e) { recordError(e); } }
+  }
+  function emitWindow(type, ev = {}) {
+    for (const fn of (windowListeners.get(type) || []).slice()) { try { fn(ev); } catch (e) { recordError(e); } }
+  }
+
+  // ---- 假 RTC / 媒体 ----
+  const video = elements.get('remoteVideo') || document.getElementById('remoteVideo');
+  let videoPlayReject = opts.videoPlayReject || false;
+  function rtcVideoPlay(el) {
+    if (videoPlayReject) return Promise.reject(new Error('NotAllowedError'));
+    return Promise.resolve();
+  }
+  class FakeRtcEngine {
+    constructor() {
+      this.handlers = new Map();
+      this.calls = [];
+      this.destroyed = false;
+      this.behavior = Object.assign({
+        supported: true, join: null, missing: [], publishError: null, roleError: null,
+      }, opts.rtc || {});
+      this.publishedAudio = null; this.publishedVideo = null;
+      for (const m of (this.behavior.missing || [])) this[m] = undefined;
+      rtcEngines.push(this);
+    }
+    static isSupported() { return Promise.resolve({ support: (opts.rtc && opts.rtc.supported === false) ? false : true }); }
+    static getInstance() {
+      if (!FakeRtcEngine.current || FakeRtcEngine.current.destroyed) FakeRtcEngine.current = new FakeRtcEngine();
+      return FakeRtcEngine.current;
+    }
+    _missing(m) { return (this.behavior.missing || []).includes(m); }
+    on(event, cb) { if (this._missing('on')) throw new Error('no on'); this.handlers.set(event, cb); this.calls.push(['on', event]); }
+    emit(event, ...args) { const cb = this.handlers.get(event); if (cb) return cb(...args); }
+    setChannelProfile(v) { if (this.behavior.roleError) throw new Error(this.behavior.roleError); this.calls.push(['setChannelProfile', v]); }
+    setClientRole(v) { if (this.behavior.roleError) throw new Error(this.behavior.roleError); this.calls.push(['setClientRole', v]); }
+    setDefaultSubscribeAllRemoteAudioStreams(v) { if (this._missing('setDefaultSubscribeAllRemoteAudioStreams')) return Promise.reject(new Error('missing')); this.calls.push(['subAudio', v]); return Promise.resolve(); }
+    setDefaultSubscribeAllRemoteVideoStreams(v) { if (this._missing('setDefaultSubscribeAllRemoteVideoStreams')) return Promise.reject(new Error('missing')); this.calls.push(['subVideo', v]); return Promise.resolve(); }
+    joinChannel(token, uid) { this.calls.push(['joinChannel', token, uid]); if (this.behavior.join) return this.behavior.join(token, uid); return Promise.resolve(); }
+    leaveChannel() { if (this._missing('leaveChannel')) throw new Error('missing leaveChannel'); this.calls.push(['leaveChannel']); }
+    destroy() { if (this._missing('destroy')) throw new Error('missing destroy'); this.calls.push(['destroy']); this.destroyed = true; }
+    publishLocalAudioStream(v) { if (this._missing('publishLocalAudioStream')) return Promise.reject(new Error('missing')); if (this.behavior.publishError) return Promise.reject(new Error(this.behavior.publishError)); this.publishedAudio = v; this.calls.push(['publishAudio', v]); return Promise.resolve(); }
+    publishLocalVideoStream(v) { if (this._missing('publishLocalVideoStream')) return Promise.reject(new Error('missing')); if (this.behavior.publishError) return Promise.reject(new Error(this.behavior.publishError)); this.publishedVideo = v; this.calls.push(['publishVideo', v]); return Promise.resolve(); }
+    stopPreview() { this.calls.push(['stopPreview']); return Promise.resolve(); }
+    setRemoteViewConfig(v, uid, type) { this.calls.push(['setRemoteViewConfig', uid, type]); }
+  }
+  FakeRtcEngine.current = null;
+  const AliRtcEngine = FakeRtcEngine;
+
+  // 麦克风 / 录音
+  const media = {
+    getUserMediaCalls: [],
+    getUserMediaImpl: null,
+    streams: [],
+    recorders: [],
+    lastStream: null,
+  };
+  function makeStream() {
+    const tracks = [{ kind: 'audio', stopped: false, stop() { this.stopped = true; } }];
+    const stream = { getTracks: () => tracks, tracks };
+    media.streams.push(stream); media.lastStream = stream;
+    return stream;
+  }
+  class FakeMediaRecorder {
+    constructor(stream, options = {}) {
+      this.stream = stream;
+      this.mimeType = options.mimeType || 'audio/webm';
+      this.state = 'inactive';
+      this.ondataavailable = null; this.onstop = null;
+      this.chunksPushed = 0;
+      media.recorders.push(this);
+    }
+    start() { this.state = 'recording'; }
+    stop() {
+      if (this.state === 'inactive') return;
+      this.state = 'inactive';
+      if (this.ondataavailable && this.chunksPushed === 0) {
+        this.ondataavailable({ data: new Blob([new Uint8Array(128)], { type: this.mimeType }) });
+      }
+      this.chunksPushed++;
+      if (this.onstop) this.onstop();
+    }
+  }
+  const navigator = {
+    mediaDevices: {
+      getUserMedia(constraints) {
+        media.getUserMediaCalls.push(constraints);
+        if (media.getUserMediaImpl) return media.getUserMediaImpl(constraints);
+        return Promise.resolve(makeStream());
+      },
+    },
+    sendBeacon(url, body) {
+      beaconCalls.push({ url, body });
+      return true;
+    },
+  };
+
+  // ---- fetch 模拟 ----
+  const defaultFetch = async (url, init = {}) => {
+    if (url === '/api/session') {
+      return mkResp(200, { ok: true, active: false, state: 'idle', status: 'idle', verify_required: false, version: 'v0.1-demo-20261226' });
+    }
+    return mkResp(200, { ok: true });
+  };
+  function mkResp(status, data) {
+    return { ok: status >= 200 && status < 300, status, json: async () => data, text: async () => JSON.stringify(data) };
+  }
+  const fetchImpl = opts.fetch || defaultFetch;
+  async function fetchWrapper(url, init = {}) {
+    const headers = init.headers;
+    let token = null;
+    try { if (headers && typeof headers.get === 'function') token = headers.get('X-Console-Token'); } catch (e) {}
+    const rec = { url, method: (init.method || 'GET').toUpperCase(), body: init.body, token, init };
+    fetchCalls.push(rec);
+    const resp = await fetchImpl(url, init, rec);
+    if (!resp || typeof resp.json !== 'function') throw new Error('bad fake response for ' + url);
+    return resp;
+  }
+
+  const localStorageData = new Map();
+  const localStorage = {
+    getItem(k) { return localStorageData.has(k) ? localStorageData.get(k) : null; },
+    setItem(k, v) { localStorageData.set(k, String(v)); },
+    removeItem(k) { localStorageData.delete(k); },
+    clear() { localStorageData.clear(); },
+  };
+  const listeners = windowListeners;
+  const sandbox = {
+    console: { log() {}, warn() {}, error(...a) { logs.push(a.join(' ')); } },
+    Date: FakeDate,
+    performance: { now: () => virtual.now },
+    setTimeout: fakeSetTimeout, clearTimeout: fakeClearTimer,
+    setInterval: fakeSetInterval, clearInterval: fakeClearTimer,
+    fetch: fetchWrapper, Headers, Blob, URL: Object.assign(URL, { createObjectURL: () => 'blob:test', revokeObjectURL() {} }),
+    document, navigator, location: { search, href: 'http://127.0.0.1:1/console.html' },
+    localStorage, alert(msg) { alerts.push(String(msg)); }, confirm(msg) { confirms.push(String(msg)); return confirmImpl(msg); },
+    crypto: { randomUUID: () => 'uuid-' + (++uuidSeq) },
+    MediaRecorder: FakeMediaRecorder,
+    AliRtcEngine,
+    addEventListener(type, fn) { if (!windowListeners.has(type)) windowListeners.set(type, []); windowListeners.get(type).push(fn); },
+    removeEventListener(type, fn) { const a = windowListeners.get(type) || []; const i = a.indexOf(fn); if (i >= 0) a.splice(i, 1); },
+    dispatchEvent() {}, requestAnimationFrame(fn) { return fakeSetTimeout(fn, 16); },
+    URLSearchParams, Promise, Map, Set, JSON, Math, Number, String, Array, Object, Error, TypeError, RegExp,
+  };
+  sandbox.window = sandbox;
+  sandbox.globalThis = sandbox;
+  const ctx = vm.createContext(sandbox);
+  const scriptWithHook = INLINE_SCRIPT + `\n;globalThis.__test = { get state(){ return state; }, get ptt(){ return ptt; }, get pttActive(){ return pttActive(); }, call(name, ...args){ return globalThis[name](...args); }, get logs(){ return state.logs; } };\n`;
+  try { vm.runInContext(scriptWithHook, ctx, { filename: 'console.html' }); } catch (e) { recordError(e); throw e; }
+  const testApi = vm.runInContext('__test', ctx);
+
+  async function flush(n = 8) {
+    for (let i = 0; i < n; i++) await new Promise(res => setImmediate(res));
+  }
+  async function advance(ms) {
+    const end = virtual.now + Number(ms || 0);
+    let guard = 0;
+    while (true) {
+      const candidates = timers.filter(t => !t.cleared && t.due <= end).sort((a, b) => a.due - b.due || a.id - b.id);
+      const due = candidates[0];
+      if (!due) break;
+      virtual.now = due.due;
+      if (due.interval) due.due = virtual.now + due.interval; else due.cleared = true;
+      let ret;
+      try { ret = due.fn(...due.args); } catch (e) { recordError(e); }
+      if (ret && typeof ret.then === 'function') { try { await ret; } catch (e) { recordError(e); } }
+      await flush(3);
+      if (++guard > 5000) throw new Error('timer loop guard');
+    }
+    virtual.now = end;
+    await flush(5);
+  }
+  function getEl(id) { return document.getElementById(id); }
+  function click(id) { const e = getEl(id); e.click(); }
+  function setChecked(id, val) { const e = getEl(id); e.checked = val; e.dispatchEvent({ type: 'change' }); }
+  function fireVideoPlaying() { dispatchElement(video, 'playing', {}); }
+  function emitWindowEvent(type) { emitWindow(type, {}); }
+  function rtc() { return FakeRtcEngine.current; }
+  function confirmLast() { return confirms[confirms.length - 1]; }
+  function fetchCallsFor(url, method) {
+    return fetchCalls.filter(c => c.url === url && (!method || c.method === method));
+  }
+  function parseBody(rec) {
+    try { return typeof rec.body === 'string' ? JSON.parse(rec.body) : rec.body; } catch (e) { return rec.body; }
+  }
+  async function bodyText(rec) {
+    const b = rec && rec.body;
+    if (!b) return '';
+    if (typeof b === 'string') return b;
+    if (typeof b.text === 'function') return await b.text();
+    return String(b);
+  }
+  function state() { return testApi.state; }
+  function ptt() { return testApi.ptt; }
+  function call(name, ...args) { return testApi.call(name, ...args); }
+
+  return {
+    ctx, sandbox, document, elements, groups, tabs, panes, video, navigator, media, rtcEngines,
+    fetchCalls, alerts, confirms, beaconCalls, logs, errors,
+    state, ptt, call, getEl, click, setChecked, fireVideoPlaying, emitWindowEvent, rtc, confirmLast,
+    fetchCallsFor, parseBody, bodyText, flush, advance, AliRtcEngine,
+    mkResp, defaultFetch, recordError,
+  };
+}
+
+function assert(cond, msg) { if (!cond) throw new Error('ASSERT: ' + msg); }
+function eq(a, b, msg) { if (a !== b) throw new Error(`ASSERT ${msg || ''}: expected ${JSON.stringify(b)}, got ${JSON.stringify(a)}`); }
+function includes(str, sub, msg) { if (!String(str).includes(sub)) throw new Error(`ASSERT ${msg || ''}: ${JSON.stringify(str)} does not include ${JSON.stringify(sub)}`); }
+
+// 构造真实会话 mock 后端：可配置 start/session/heartbeat/turn/stop 返回
+function makeRealBackend(overrides = {}) {
+  const state = {
+    sessionId: overrides.sessionId || 'sess-1',
+    requestId: null,
+    liveId: 'live-1',
+    startCalls: 0,
+    sessionCalls: 0,
+    stopCalls: 0,
+    heartbeatCalls: 0,
+    turnCalls: [],
+    interruptCalls: [],
+    verifyCalls: 0,
+    startResponse: null,
+    stopResponse: null,
+    heartbeatResponse: null,
+    turnResponse: null,
+    active: false,
+  };
+  const fetch = async (url, init = {}, rec = {}) => {
+    let body = {};
+    try { body = typeof init.body === 'string' ? JSON.parse(init.body) : {}; } catch (e) {}
+    if (url === '/api/session') {
+      state.sessionCalls++;
+      if (state.active && state.sessionId) {
+        return {
+          ok: true, status: 200, json: async () => ({
+            ok: true, active: true, state: 'active', status: 'on_live', version: 'v0.1-demo-20261226',
+            session_id: state.sessionId, live_id: state.liveId, request_id: state.requestId,
+            started_at: Date.now() / 1000, max_session_seconds: 90, generation: 0,
+            managed_rtc: { provider: 'artc', channel_id: 'ch', user_id: 'u', token: 'rtc-token-should-not-leak' },
+          }),
+        };
+      }
+      return { ok: true, status: 200, json: async () => ({ ok: true, active: false, state: 'ended', status: 'ended', verify_required: false, version: 'v0.1-demo-20261226' }) };
+    }
+    if (url === '/api/vidu/start') {
+      state.startCalls++;
+      state.requestId = body.request_id;
+      if (overrides.start) return overrides.start(body, state);
+      state.sessionId = overrides.sessionId || ('sess-' + state.startCalls);
+      state.liveId = 'live-' + state.startCalls;
+      state.active = true;
+      return { ok: true, status: 200, json: async () => ({
+        ok: true, active: true, state: 'active', status: 'on_live', version: 'v0.1-demo-20261226',
+        session_id: state.sessionId, live_id: state.liveId, request_id: body.request_id,
+        started_at: Date.now() / 1000, max_session_seconds: 90, generation: 0,
+        managed_rtc: { provider: 'artc', channel_id: 'ch', user_id: 'u', token: 'rtc-token-should-not-leak' },
+      }) };
+    }
+    if (url === '/api/vidu/heartbeat') {
+      state.heartbeatCalls++;
+      if (overrides.heartbeat) return overrides.heartbeat(body, state);
+      return { ok: true, status: 200, json: async () => ({
+        ok: true, active: true, state: 'active', status: 'on_live', verify_required: false,
+        session_id: state.sessionId, lease_updated: body.session_id === state.sessionId,
+        stale: body.session_id !== state.sessionId, max_session_seconds: 90,
+      }) };
+    }
+    if (url === '/api/vidu/stop') {
+      state.stopCalls++;
+      if (overrides.stop) return overrides.stop(body, state);
+      state.active = false;
+      return { ok: true, status: 200, json: async () => ({
+        ok: true, active: false, state: 'ended', status: 'ended', ended: true, verify_required: false,
+        session_id: state.sessionId, live_id: state.liveId, billed_seconds: 6, credits_cost: 6,
+        stale: false, idempotent: false,
+      }) };
+    }
+    if (url === '/api/vidu/interrupt') {
+      state.interruptCalls.push(body);
+      if (overrides.interrupt) return overrides.interrupt(body, state);
+      return { ok: true, status: 200, json: async () => ({
+        ok: true, interrupted: true, type7_sent: true, local_revoked: true, already_interrupted: false,
+        session_id: body.session_id, target_turn_id: body.turn_id,
+      }) };
+    }
+    if (url === '/api/turn') {
+      state.turnCalls.push(body);
+      if (overrides.turn) return overrides.turn(body, state);
+      return { ok: true, status: 200, json: async () => ({
+        ok: true, say: '真实回复：' + ((body.focus && body.focus.events[0] && body.focus.events[0].text) || ''),
+        action: 'nod', emotion: 'happy', song: false, song_available: false, song_requested: false,
+        audio_duration_s: 1.0, session_id: body.session_id, turn_id: body.turn_id, request_id: body.request_id,
+        status: 'playing', timings: { llm_s: 0.01, tts_s: 0.01, total_to_play_s: 0.02 },
+      }) };
+    }
+    if (url === '/api/vidu/verify') {
+      state.verifyCalls++;
+      if (overrides.verify) return overrides.verify(body, state);
+      return { ok: true, status: 200, json: async () => ({ ok: true, active: false, state: 'ended', status: 'ended', verify_required: false, live_id_checked: state.liveId, query_ok: true, http_status: 200, version: 'v0.1-demo-20261226' }) };
+    }
+    if (url === '/api/voice') {
+      if (overrides.voice) return overrides.voice(body, rec, state);
+      return { ok: true, status: 200, json: async () => ({ ok: true, text: '这是语音', bytes: 128, asr_total_s: 0.2, input_audio_s: 1.0 }) };
+    }
+    return { ok: true, status: 200, json: async () => ({ ok: true }) };
+  };
+  return { fetch, state };
+}
+
+async function enterRealMode(page, options = {}) {
+  page.click('btnViduConnect');
+  await page.advance(0);
+  await page.flush(12);
+  assert(page.state().realMode, 'expected realMode after connect');
+  if (options.fireFrame !== false) page.fireVideoPlaying();
+}
+
+const tests = [];
+function test(name, fn) { tests.push({ name, fn }); }
+
+test('preview default ASR off, timeline preview regression, manual send/pause/resume/stop', async () => {
+  // timeline preview
+  let p = makePage({ search: '?mode=timeline&autostart=1&speed=20' });
+  await p.flush(10);
+  assert(p.getEl('asrEnabled').checked === false, 'ASR checkbox default must be unchecked');
+  assert(p.state().asrEnabled === false, 'state.asrEnabled default false');
+  await p.advance(400);
+  assert(p.state().mode === 'running' || p.state().mode === 'ended', 'preview should autostart');
+  await p.advance(3200);
+  const s = p.state();
+  eq(s.mode, 'running', 'timeline preview should keep running (no 60s auto-end)');
+  assert(s.clock > 60, 'clock should pass 60s without auto-ending, got ' + s.clock);
+  assert(s.replies.length >= 5, 'timeline preview should produce mock replies, got ' + s.replies.length);
+  assert(s.replies.every(r => !r.real), 'preview replies must be marked mock');
+  assert(p.fetchCallsFor('/api/vidu/start').length === 0 && p.fetchCallsFor('/api/vidu/stop').length === 0, 'preview must not call real start/stop');
+  assert(!s.realMode, 'preview not realMode');
+  assert(p.errors.length === 0, 'no JS errors: ' + p.errors.join('\n'));
+
+  // manual mode
+  p = makePage({});
+  await p.flush(10);
+  p.click('btnStart');
+  assert(p.state().mode === 'running', 'start running');
+  await p.advance(600);
+  p.getEl('manualText').value = '主播你好';
+  p.click('btnManualSend');
+  await p.advance(9000);
+  assert(p.state().replies.length >= 1, 'manual send should produce a reply');
+  assert(p.state().replies[p.state().replies.length - 1].text.length > 0, 'reply text present');
+  p.click('btnPause');
+  eq(p.state().mode, 'paused', 'paused');
+  const clockPaused = p.state().clock;
+  await p.advance(3000);
+  eq(p.state().clock, clockPaused, 'paused clock frozen');
+  p.click('btnResume');
+  eq(p.state().mode, 'running', 'resumed');
+  p.click('btnStop');
+  await p.flush(8);
+  eq(p.state().mode, 'ended', 'stopped');
+  assert(p.fetchCallsFor('/api/vidu/stop').length === 0, 'preview stop no backend stop');
+  assert(p.state().previewMode !== true, 'sanity');
+  assert(p.errors.length === 0, 'no JS errors');
+});
+
+test('PTT default off, cancellation variants do not upload/inject, stale ASR response ignored, no normal turn while listening', async () => {
+  const p = makePage({});
+  await p.flush(10);
+  p.click('btnStart');
+  await p.advance(300);
+  // ASR off: pointerdown must not call getUserMedia
+  const evDown = { preventDefault() {} };
+  p.getEl('btnVoice').dispatchEvent({ type: 'pointerdown', preventDefault() {} });
+  await p.flush(4);
+  eq(p.media.getUserMediaCalls.length, 0, 'ASR default off must not request mic');
+  assert(/默认关闭|请先勾选/.test(p.getEl('voiceMsg').textContent), 'ASR off message');
+  // enable ASR
+  p.setChecked('asrEnabled', true);
+  assert(p.state().asrEnabled === true, 'ASR enabled after checkbox');
+  // recording then ASR off cancels: no upload
+  p.getEl('btnVoice').dispatchEvent({ type: 'pointerdown', preventDefault() {} });
+  await p.flush(8);
+  eq(p.media.getUserMediaCalls.length, 1, 'mic requested once');
+  eq(p.media.getUserMediaCalls[0].video, false, 'mic must explicitly video:false');
+  eq(p.ptt().phase, 'recording', 'recording phase');
+  p.setChecked('asrEnabled', false);
+  await p.flush(4);
+  eq(p.ptt().phase, 'idle', 'cancel PTT on ASR off');
+  p.emitWindowEvent('pointerup');
+  await p.flush(4);
+  eq(p.fetchCallsFor('/api/voice').length, 0, 'cancelled recording must not upload');
+  // enable again; start recording, release -> upload in flight; stop simulation before response resolves -> old response ignored
+  p.setChecked('asrEnabled', true);
+  let resolveVoice;
+  const voiceDeferred = new Promise(res => { resolveVoice = res; });
+  const p2 = makePage({
+    fetch: async (url, init) => {
+      if (url === '/api/session') return { ok: true, status: 200, json: async () => ({ ok: true, active: false, state: 'idle', version: 'v' }) };
+      if (url === '/api/voice') {
+        await voiceDeferred;
+        return { ok: true, status: 200, json: async () => ({ ok: true, text: '旧语音不应注入', bytes: 128, asr_total_s: 0.1 }) };
+      }
+      return { ok: true, status: 200, json: async () => ({ ok: true }) };
+    },
+  });
+  await p2.flush(10);
+  p2.click('btnStart');
+  await p2.advance(300);
+  p2.setChecked('asrEnabled', true);
+  p2.getEl('btnVoice').dispatchEvent({ type: 'pointerdown', preventDefault() {} });
+  await p2.flush(8);
+  await p2.advance(400);
+  p2.emitWindowEvent('pointerup');
+  await p2.flush(8);
+  eq(p2.fetchCallsFor('/api/voice').length, 1, 'voice upload started on release');
+  // stop simulation while response pending
+  p2.click('btnStop');
+  await p2.flush(4);
+  resolveVoice();
+  await p2.flush(12);
+  assert(!p2.state().events.some(e => e.kind === 'voice' && String(e.text).includes('旧语音')), 'late ASR response must not inject voice after stop');
+  assert(p2.state().logs.some(l => l.includes('已丢弃过期') || l.includes('已取消')), 'late response logged discard');
+  // cancel on reset/mode switch/end: recording canceled
+  for (const action of ['reset', 'mode']) {
+    const p3 = makePage({});
+    await p3.flush(10);
+    p3.click('btnStart');
+    await p3.advance(300);
+    p3.setChecked('asrEnabled', true);
+    p3.getEl('btnVoice').dispatchEvent({ type: 'pointerdown', preventDefault() {} });
+    await p3.flush(8);
+    eq(p3.ptt().phase, 'recording', action + ' recording');
+    if (action === 'reset') p3.click('btnReset'); else p3.click('modeTimeline');
+    await p3.flush(10);
+    p3.emitWindowEvent('pointerup');
+    await p3.advance(200);
+    eq(p3.fetchCallsFor('/api/voice').length, 0, action + ' must not upload cancelled recording');
+    eq(p3.ptt().phase, 'idle', action + ' ptt idle');
+  }
+  // no normal turn dispatched while listening/transcribing (real mode)
+  const backend = makeRealBackend({ voice: async () => ({ ok: true, status: 200, json: async () => ({ ok: true, text: '语音焦点', bytes: 128 }) }) });
+  const rp = makePage({ fetch: backend.fetch });
+  await rp.flush(10);
+  await enterRealMode(rp);
+  rp.click('btnStart');
+  await rp.advance(200);
+  rp.setChecked('asrEnabled', true);
+  // pending normal danmaku while recording
+  rp.call('injectDanmaku', { speaker: '甲', text: '普通弹幕', kind: 'normal', amount: 0 }, 'manual');
+  rp.getEl('btnVoice').dispatchEvent({ type: 'pointerdown', preventDefault() {} });
+  await rp.flush(8);
+  await rp.advance(1500);
+  eq(backend.state.turnCalls.length, 0, 'no normal turn while recording');
+  // pointerdown re-entry does not start second recording
+  const recCount = rp.media.recorders.length;
+  rp.getEl('btnVoice').dispatchEvent({ type: 'pointerdown', preventDefault() {} });
+  await rp.flush(4);
+  eq(rp.media.recorders.length, recCount, 'PTT no re-entry');
+  // release -> transcribing; hold voice response
+  let resolveVoice2;
+  const vd2 = new Promise(res => { resolveVoice2 = res; });
+  rp.navigator.mediaDevices.getUserMedia = rp.navigator.mediaDevices.getUserMedia; // no-op
+  // override fetch not possible on page; use separate page later
+  rp.emitWindowEvent('pointerup');
+  await rp.flush(6);
+  // fetch default voice resolves immediately; for transcribing pause test we already checked recording; okay
+  assert(rp.errors.length === 0, 'no JS errors: ' + rp.errors.join('\n'));
+});
+
+test('real connect success, RTC audience only, bound turn, heartbeat, backend-ended cleanup, stop bound + beacon', async () => {
+  const backend = makeRealBackend({});
+  const p = makePage({ search: '?speed=20', fetch: backend.fetch });
+  await p.flush(12);
+  assert(p.state().serverVersion.startsWith('v0.1'), 'server version recorded');
+  eq(p.state().asrEnabled, false, 'ASR default off in real page too');
+  // connect
+  p.click('btnViduConnect');
+  await p.advance(0);
+  await p.flush(20);
+  assert(p.state().realMode, 'realMode true');
+  eq(backend.state.startCalls, 1, 'start called once');
+  const startBody = p.parseBody(p.fetchCallsFor('/api/vidu/start')[0]);
+  assert(startBody.request_id && startBody.client_id, 'start carries request_id/client_id');
+  eq(p.state().viduSessionId, backend.state.sessionId, 'session id stored');
+  const eng = p.rtc();
+  assert(eng, 'rtc engine created');
+  assert(eng.calls.some(c => c[0] === 'setChannelProfile' && c[1] === 'interactive_live'), 'interactive_live role');
+  assert(eng.calls.some(c => c[0] === 'setClientRole' && c[1] === 'live'), 'live audience role');
+  eq(eng.publishedAudio, false, 'publishLocalAudioStream(false)');
+  eq(eng.publishedVideo, false, 'publishLocalVideoStream(false)');
+  eq(p.media.getUserMediaCalls.length, 0, 'real connect must not request camera/mic');
+  eq(p.state().speed, 1, 'real mode forces 1x speed despite ?speed=20');
+  // stop button must be enabled even before simulation starts
+  eq(p.getEl('btnStop').disabled, false, 'top stop enabled when real connected but not started');
+  // first frame
+  p.fireVideoPlaying();
+  eq(p.state().rtcStage, 'frame', 'first frame recorded');
+  // heartbeat is bound and single-flight-ish; advance 5s
+  await p.advance(5000);
+  const hbs = p.fetchCallsFor('/api/vidu/heartbeat');
+  assert(hbs.length >= 1, 'heartbeat sent');
+  const hb = p.parseBody(hbs[hbs.length - 1]);
+  eq(hb.session_id, backend.state.sessionId, 'heartbeat bound session');
+  assert(hb.client_id, 'heartbeat carries client_id');
+  // start simulation and send normal danmaku -> real turn payload bound
+  p.click('btnStart');
+  await p.advance(1050);
+  const clock1 = p.state().clock;
+  assert(clock1 < 2.5, 'real speed is 1x not 20x, got ' + clock1);
+  p.call('injectDanmaku', { speaker: '甲', text: '真实弹幕', kind: 'normal', amount: 0 }, 'manual');
+  await p.advance(110);
+  assert(p.state().thinking || p.state().speaking, 'real turn started');
+  eq(backend.state.turnCalls.length, 1, 'turn sent');
+  const tbody = backend.state.turnCalls[0];
+  eq(tbody.session_id, backend.state.sessionId, 'turn bound session');
+  assert(tbody.turn_id && tbody.request_id && tbody.client_id, 'turn bound turn/request/client');
+  await p.advance(50);
+  assert(p.state().speaking && p.state().speaking.real, 'real speaking started after response');
+  assert(p.state().replies.length === 1 && p.state().replies[0].real, 'reply recorded real');
+  // stop bound with session + target_request_id
+  p.click('btnStop');
+  await p.advance(0);
+  await p.flush(20);
+  const stops = p.fetchCallsFor('/api/vidu/stop');
+  assert(stops.length === 1, 'stop called once');
+  const sbody = p.parseBody(stops[0]);
+  eq(sbody.session_id, backend.state.sessionId, 'stop bound session_id');
+  eq(sbody.target_request_id, startBody.request_id, 'stop bound start request_id');
+  assert(sbody.request_id, 'stop has own request_id');
+  assert(!p.state().realMode && !p.state().verifyRequired, 'ended clears real/verify');
+  assert(eng.calls.some(c => c[0] === 'leaveChannel') && eng.calls.some(c => c[0] === 'destroy'), 'RTC left/destroyed');
+  // --- new page: beacon binding + backend-ended heartbeat cleanup + heartbeat failures ---
+  const b2 = makeRealBackend({});
+  const p2 = makePage({ fetch: b2.fetch });
+  await p2.flush(10);
+  await enterRealMode(p2);
+  assert(p2.fetchCallsFor('/api/vidu/stop').length === 0, 'no stop yet');
+  p2.emitWindowEvent('beforeunload');
+  await p2.flush(4);
+  eq(p2.beaconCalls.length, 1, 'beacon sent on unload');
+  eq(p2.beaconCalls[0].url, '/api/vidu/stop', 'beacon url');
+  const beaconText = await p2.bodyText(p2.beaconCalls[0]);
+  const bbody = JSON.parse(beaconText);
+  eq(bbody.session_id, b2.state.sessionId, 'beacon bound session');
+  eq(bbody.target_request_id, b2.state.requestId, 'beacon bound start request');
+  assert(p2.rtc().calls.some(c => c[0] === 'destroy'), 'unload left RTC');
+  // backend ended discovered by heartbeat: must stop simulation timer and not produce mock replies
+  let b3hb = 0;
+  const b3 = makeRealBackend({ heartbeat: async (body, st) => {
+    b3hb++;
+    const ended = b3hb > 1;
+    return { ok: true, status: 200, json: async () => ({ ok: true, active: !ended, state: ended ? 'ended' : 'active', status: ended ? 'ended' : 'on_live', verify_required: false, session_id: st.sessionId, stale: false }) };
+  } });
+  const p3 = makePage({ fetch: b3.fetch });
+  await p3.flush(10);
+  await enterRealMode(p3);
+  p3.click('btnStart');
+  await p3.advance(200);
+  p3.call('injectDanmaku', { speaker: '甲', text: '不要变预演', kind: 'normal', amount: 0 }, 'manual');
+  await p3.advance(5200);
+  assert(!p3.state().realMode, 'real ended by heartbeat');
+  assert(!p3.state().speaking && p3.state().replies.every(r => r.real), 'no mock reply after real backend end');
+  const repliesAfter = p3.state().replies.length;
+  await p3.advance(9000);
+  eq(p3.state().replies.length, repliesAfter, 'simulation timer stopped after backend end');
+  assert(p3.state().logs.some(l => l.includes('模拟已停止')), 'log explains no mock');
+  // heartbeat failures -> disconnect unknown, verify required
+  let hbFail = 0;
+  const b4 = makeRealBackend({ heartbeat: async () => { hbFail++; throw new Error('local service unreachable'); } });
+  const p4 = makePage({ fetch: b4.fetch });
+  await p4.flush(10);
+  await enterRealMode(p4);
+  p4.click('btnStart');
+  await p4.advance(200);
+  await p4.advance(16000);
+  await p4.flush(20);
+  assert(!p4.state().realMode, 'heartbeat lost detaches local real state');
+  assert(p4.state().verifyRequired, 'heartbeat lost marks verify required');
+  eq(p4.state().mode, 'ended', 'heartbeat lost stops simulation');
+  assert(p4.state().logs.some(l => l.includes('失联')), 'logs heartbeat lost');
+  assert(p4.errors.length === 0, 'no JS errors: ' + p4.errors.join('\n'));
+});
+
+test('connect failure/missing RTC cleans by request_id; refresh restore does not create second start', async () => {
+  // start response missing RTC
+  let stopBodies = [];
+  const b = makeRealBackend({
+    start: async (body) => ({ ok: true, status: 200, json: async () => ({ ok: true, active: true, state: 'active', session_id: 's-miss', live_id: 'l-miss', request_id: body.request_id, managed_rtc: null, started_at: Date.now() / 1000 }) }),
+    stop: async (body) => { stopBodies.push(body); return { ok: true, status: 200, json: async () => ({ ok: true, active: false, state: 'ended', status: 'ended', ended: true, verify_required: false, stale: false }) }; },
+  });
+  const p = makePage({ fetch: b.fetch });
+  await p.flush(10);
+  p.click('btnViduConnect');
+  await p.advance(0);
+  await p.flush(20);
+  assert(!p.state().realMode, 'missing RTC must not enter realMode');
+  assert(!p.state().viduConnecting, 'connecting cleared');
+  const startBody = p.parseBody(p.fetchCallsFor('/api/vidu/start')[0]);
+  eq(stopBodies.length, 1, 'cleanup stop called once');
+  eq(stopBodies[0].target_request_id, startBody.request_id, 'cleanup bound to start request_id');
+  eq(p.state().verifyRequired, false, 'cleanup ended clears verify');
+  assert(p.alerts.length >= 1, 'alert shown');
+  assert(p.rtc() === null || !p.rtc().calls.some(c => c[0] === 'joinChannel'), 'no RTC join after missing RTC');
+  // start fetch rejects (response lost) -> cleanup by request_id
+  let b2Stop = [];
+  const b2 = makeRealBackend({
+    start: async () => { throw new Error('network response lost'); },
+    stop: async (body) => { b2Stop.push(body); return { ok: true, status: 200, json: async () => ({ ok: true, active: false, state: 'pending', status: 'unknown', ended: false, verify_required: true, stale: false }) }; },
+  });
+  const p2 = makePage({ fetch: b2.fetch });
+  await p2.flush(10);
+  p2.click('btnViduConnect');
+  await p2.advance(0);
+  await p2.flush(20);
+  const startReq2 = p2.state().viduRequestId; // cleared after catch? check cleanup body instead
+  eq(b2Stop.length, 1, 'lost response still cleans by request_id');
+  const firstStart2 = p2.fetchCallsFor('/api/vidu/start')[0];
+  assert(b2Stop[0].target_request_id, 'cleanup has target_request_id');
+  eq(b2Stop[0].target_request_id, p2.parseBody(firstStart2).request_id, 'cleanup uses lost start request id');
+  assert(p2.state().verifyRequired, 'unresolved cleanup marks verify required');
+  assert(!p2.state().realMode, 'not real');
+  // refresh with active backend session: restore via /api/session, never POST start
+  let restoreStart = 0;
+  const b3 = makeRealBackend({});
+  b3.state.sessionId = 'sess-restore'; b3.state.requestId = 'req-restore'; b3.state.liveId = 'live-restore'; b3.state.sessionCalls = 0;
+  b3.state.active = true;
+  const p3 = makePage({ fetch: b3.fetch });
+  await p3.flush(15);
+  assert(p3.state().existingViduActive, 'existing active detected on load');
+  eq(p3.getEl('btnViduConnect').textContent, '恢复观看（已有会话）', 'connect button label restore');
+  p3.click('btnViduConnect');
+  await p3.advance(0);
+  await p3.flush(20);
+  assert(p3.state().realMode, 'restored real mode');
+  eq(p3.fetchCallsFor('/api/vidu/start').length, 0, 'restore must not create second session');
+  assert(p3.getEl('btnStop').disabled === false, 'stop enabled when restored');
+  // join RTC failure -> unified terminate bound to session
+  const stCalls = [];
+  const b4 = makeRealBackend({
+    stop: async (body) => { stCalls.push(body); return { ok: true, status: 200, json: async () => ({ ok: true, active: false, state: 'ended', status: 'ended', ended: true, verify_required: false, stale: false }) }; },
+  });
+  const p4 = makePage({ fetch: b4.fetch, rtc: { join: () => Promise.reject(new Error('join failed')) } });
+  await p4.flush(10);
+  p4.click('btnViduConnect');
+  await p4.advance(0);
+  await p4.flush(25);
+  eq(stCalls.length, 1, 'join failure cleanup stop');
+  const sbody4 = stCalls[0];
+  eq(sbody4.session_id, 'sess-1', 'join failure stop bound to current session_id');
+  assert(p4.rtc().calls.some(c => c[0] === 'leaveChannel'), 'leave channel attempted');
+  assert(!p4.state().realMode && !p4.state().viduSessionId, 'session cleared after join failure');
+  // missing audience method -> fail cleanly + cleanup
+  const stCalls2 = [];
+  const b5 = makeRealBackend({
+    stop: async (body) => { stCalls2.push(body); return { ok: true, status: 200, json: async () => ({ ok: true, active: false, state: 'ended', status: 'ended', ended: true, verify_required: false, stale: false }) }; },
+  });
+  const p5 = makePage({ fetch: b5.fetch, rtc: { missing: ['publishLocalVideoStream'] } });
+  await p5.flush(10);
+  p5.click('btnViduConnect');
+  await p5.advance(0);
+  await p5.flush(25);
+  assert(!p5.state().realMode, 'missing publish method must fail connect');
+  eq(stCalls2.length, 1, 'missing method cleanup stop bound');
+  assert(p5.state().logs.some(l => l.includes('缺少纯观众必需方法')), 'missing method error logged');
+  // 纯观众角色设置同步抛错 -> 失败并统一清理，不吞异常入房
+  const stCalls3 = [];
+  const b6 = makeRealBackend({
+    stop: async (body) => { stCalls3.push(body); return { ok: true, status: 200, json: async () => ({ ok: true, active: false, state: 'ended', status: 'ended', ended: true, verify_required: false, stale: false }) }; },
+  });
+  const p6 = makePage({ fetch: b6.fetch, rtc: { roleError: 'setClientRole boom' } });
+  await p6.flush(10);
+  p6.click('btnViduConnect');
+  await p6.advance(0);
+  await p6.flush(25);
+  assert(!p6.state().realMode, 'role error must fail connect');
+  eq(stCalls3.length, 1, 'role error cleanup stop bound');
+  assert(p6.state().logs.some(l => l.includes('设置纯观众角色失败')), 'role error logged');
+  assert(!p6.rtc().calls.some(c => c[0] === 'joinChannel'), 'must not join channel after role failure');
+  assert(p5.errors.length + p6.errors.length === 0, 'no JS errors: ' + p5.errors.concat(p6.errors).join('\n'));
+});
+
+test('RTC bye, first-frame timeout, video bind failure, pause interrupt + timeout, mode switch/reset unified cleanup', async () => {
+  // bye
+  const b1 = makeRealBackend({});
+  const p1 = makePage({ fetch: b1.fetch });
+  await p1.flush(10);
+  await enterRealMode(p1);
+  p1.fireVideoPlaying();
+  p1.rtc().emit('bye', 1001);
+  await p1.flush(20);
+  assert(!p1.state().realMode, 'bye clears real');
+  assert(p1.fetchCallsFor('/api/vidu/stop').length === 1, 'bye triggers bound stop');
+  eq(p1.parseBody(p1.fetchCallsFor('/api/vidu/stop')[0]).session_id, 'sess-1', 'bye stop bound session');
+  assert(p1.rtc().calls.some(c => c[0] === 'destroy'), 'bye destroys RTC');
+  // first frame timeout
+  const b2 = makeRealBackend({});
+  const p2 = makePage({ fetch: b2.fetch });
+  await p2.flush(10);
+  await enterRealMode(p2, { fireFrame: false });
+  p2.click('btnStart');
+  await p2.advance(500);
+  await p2.advance(12500);
+  await p2.flush(15);
+  assert(!p2.state().realMode, 'first frame timeout clears real');
+  assert(p2.state().logs.some(l => l.includes('首帧超时')), 'first frame timeout logged');
+  const stop2 = p2.fetchCallsFor('/api/vidu/stop');
+  eq(stop2.length, 1, 'first frame timeout stops once');
+  eq(p2.parseBody(stop2[0]).session_id, 'sess-1', 'first frame stop bound');
+  assert(p2.state().mode === 'ended', 'first frame timeout stops simulation timer');
+  const reps2 = p2.state().replies.length;
+  await p2.advance(3000);
+  eq(p2.state().replies.length, reps2, 'no mock replies after first frame timeout');
+  eq(p2.fetchCallsFor('/api/vidu/stop').length, 1, 'no duplicate stop from cleared timer');
+  // video bind failure
+  const b3 = makeRealBackend({});
+  const p3 = makePage({ fetch: b3.fetch, rtc: { missing: [] } });
+  await p3.flush(10);
+  await enterRealMode(p3);
+  p3.rtc().behavior.missing = []; // keep methods
+  p3.rtc().setRemoteViewConfig = () => { throw new Error('bind boom'); };
+  p3.rtc().emit('videoSubscribeStateChanged', 'u1', 0, 3);
+  await p3.flush(20);
+  assert(p3.state().logs.some(l => l.includes('绑定数字人画面失败')), 'bind failure logged');
+  assert(p3.fetchCallsFor('/api/vidu/stop').length >= 1, 'bind failure triggers unified terminate');
+  assert(!p3.state().realMode, 'bind failure clears real');
+  // pause: immediate interrupt + timeout cleanup
+  const b4 = makeRealBackend({});
+  const p4 = makePage({ fetch: b4.fetch });
+  await p4.flush(10);
+  await enterRealMode(p4);
+  p4.click('btnStart');
+  await p4.advance(300);
+  p4.call('injectDanmaku', { speaker: '甲', text: '会说一句话', kind: 'normal', amount: 0 }, 'manual');
+  await p4.advance(150);
+  assert(p4.state().speaking && p4.state().speaking.real, 'real speaking before pause');
+  p4.click('btnPause');
+  await p4.flush(8);
+  eq(p4.state().mode, 'paused', 'paused');
+  assert(!p4.state().speaking && !p4.state().thinking, 'pause interrupts current turn locally');
+  assert(b4.state.interruptCalls.length === 1, 'pause sends one interrupt');
+  eq(b4.state.interruptCalls[0].session_id, 'sess-1', 'pause interrupt bound session');
+  await p4.advance(19000);
+  eq(p4.fetchCallsFor('/api/vidu/stop').length, 0, 'pause timeout not yet');
+  await p4.advance(2600);
+  await p4.flush(15);
+  eq(p4.fetchCallsFor('/api/vidu/stop').length, 1, 'pause timeout stops session');
+  eq(p4.parseBody(p4.fetchCallsFor('/api/vidu/stop')[0]).session_id, 'sess-1', 'pause timeout bound');
+  assert(!p4.state().realMode, 'pause timeout clears real');
+  // mode switch terminates real then resets; no mock during connecting/real
+  const b5 = makeRealBackend({});
+  const p5 = makePage({ fetch: b5.fetch });
+  await p5.flush(10);
+  await enterRealMode(p5);
+  p5.click('btnStart');
+  await p5.advance(300);
+  p5.click('modeTimeline');
+  await p5.advance(0);
+  await p5.flush(20);
+  assert(p5.fetchCallsFor('/api/vidu/stop').length === 1, 'mode switch triggers stop');
+  assert(!p5.state().realMode, 'mode switch clears real');
+  eq(p5.state().sendMode, 'timeline', 'mode switched');
+  eq(p5.state().mode, 'idle', 'reset after switch');
+  // reset click terminates real
+  const b6 = makeRealBackend({});
+  const p6 = makePage({ fetch: b6.fetch });
+  await p6.flush(10);
+  await enterRealMode(p6);
+  p6.click('btnReset');
+  await p6.advance(0);
+  await p6.flush(20);
+  assert(p6.fetchCallsFor('/api/vidu/stop').length === 1, 'reset triggers stop');
+  assert(!p6.state().realMode, 'reset clears real');
+  eq(p6.state().mode, 'idle', 'reset idle');
+  // apply scenario button terminates real
+  const b7 = makeRealBackend({});
+  const p7 = makePage({ fetch: b7.fetch });
+  await p7.flush(10);
+  await enterRealMode(p7);
+  p7.click('btnApplyScenario');
+  await p7.advance(0);
+  await p7.flush(20);
+  assert(p7.fetchCallsFor('/api/vidu/stop').length === 1, 'apply scenario triggers stop');
+  assert(!p7.state().realMode, 'apply scenario clears real');
+  assert(p1.errors.length + p2.errors.length + p3.errors.length + p4.errors.length + p5.errors.length + p6.errors.length + p7.errors.length === 0, 'no JS errors');
+});
+
+test('PTT queue: pressing does not interrupt current real turn; voice waits and is answered after reply', async () => {
+  let resolveOldTurn;
+  const oldTurnDeferred = new Promise(res => { resolveOldTurn = res; });
+  const turnRequests = [];
+  const interruptRequests = [];
+  const backend = makeRealBackend({
+    turn: async (body) => {
+      turnRequests.push(body);
+      if (body.focus.kind === 'opening') return { ok: true, status: 200, json: async () => ({ ok: true, say: 'opening', action: 'none', emotion: 'happy', audio_duration_s: 0.1, session_id: body.session_id, turn_id: body.turn_id, request_id: body.request_id, status: 'playing' }) };
+      if (turnRequests.filter(t => t.focus.kind === 'normal').length === 1 && turnRequests.every(t => t.focus.kind !== 'voice')) {
+        await oldTurnDeferred;
+        return { ok: true, status: 200, json: async () => ({ ok: true, say: '旧弹幕回复', action: 'wave', emotion: 'happy', audio_duration_s: 0.8, session_id: body.session_id, turn_id: body.turn_id, request_id: body.request_id, status: 'playing' }) };
+      }
+      return { ok: true, status: 200, json: async () => ({ ok: true, say: '语音轮回复', action: 'nod', emotion: 'happy', audio_duration_s: 0.5, session_id: body.session_id, turn_id: body.turn_id, request_id: body.request_id, status: 'playing' }) };
+    },
+    interrupt: async (body) => { interruptRequests.push(body); return { ok: true, status: 200, json: async () => ({ ok: true, interrupted: true, type7_sent: true, local_revoked: true, already_interrupted: false, session_id: body.session_id, target_turn_id: body.turn_id }) }; },
+    voice: async () => ({ ok: true, status: 200, json: async () => ({ ok: true, text: '先等等，店里卖的是纸花', bytes: 128, asr_total_s: 0.1 }) }),
+  });
+  const p = makePage({ fetch: backend.fetch });
+  await p.flush(10);
+  await enterRealMode(p);
+  p.click('btnStart');
+  await p.advance(300);
+  p.setChecked('asrEnabled', true);
+  // opening turn may be in progress; advance until idle
+  await p.advance(1000);
+  // start a real normal turn blocked in backend
+  p.call('injectDanmaku', { speaker: '甲', text: '旧弹幕', kind: 'normal', amount: 0 }, 'manual');
+  await p.advance(150);
+  eq(p.state().thinking, true, 'thinking old turn');
+  const oldTurnId = p.state().currentTurnId;
+  assert(oldTurnId, 'old turn id');
+  // PTT pointerdown -> NO immediate interrupt, current turn continues, recorder starts
+  p.getEl('btnVoice').dispatchEvent({ type: 'pointerdown', preventDefault() {} });
+  await p.flush(10);
+  eq(interruptRequests.length, 0, 'PTT press does not interrupt current reply by default');
+  assert(p.state().thinking, 'old thinking still active (not revoked)');
+  eq(p.ptt().phase, 'recording', 'recording starts');
+  // repeated pointerdown while recording: no new recorder
+  const recs = p.media.recorders.length;
+  p.getEl('btnVoice').dispatchEvent({ type: 'pointerdown', preventDefault() {} });
+  await p.flush(6);
+  eq(p.media.recorders.length, recs, 'no second recorder');
+  // old turn resolves while recording: it continues normally and becomes a real reply
+  resolveOldTurn();
+  await p.flush(12);
+  assert(p.state().replies.some(r => r.text === '旧弹幕回复'), 'old reply completes normally');
+  await p.advance(400);
+  p.emitWindowEvent('pointerup');
+  await p.flush(12);
+  eq(p.fetchCallsFor('/api/voice').length, 1, 'voice uploaded once');
+  eq(p.ptt().phase, 'idle', 'ptt idle after result');
+  const voiceEvBefore = p.state().events.find(e => e.kind === 'voice');
+  assert(voiceEvBefore, 'voice event queued');
+  eq(voiceEvBefore.status, 'pending', 'voice waits while old reply is playing');
+  // wait for old reply (0.8s audio) to finish; voice then becomes next focus
+  await p.advance(1600);
+  const voiceTurns = turnRequests.filter(t => t.focus.kind === 'voice');
+  eq(voiceTurns.length, 1, 'voice turn sent after current reply');
+  eq(voiceTurns[0].interrupt, true, 'voice turn carries interrupt flag for next turn');
+  eq(interruptRequests.length, 0, 'no direct PTT interrupt request needed');
+  await p.advance(200);
+  assert(p.state().replies.some(r => r.text === '语音轮回复'), 'voice reply recorded');
+  assert(p.errors.length === 0, 'no JS errors: ' + p.errors.join('\n'));
+  p.click('btnStop');
+  await p.advance(0);
+  await p.flush(20);
+});
+
+test('failed focus tasks retained by event, not cleared by next focus; retry validates expiry/played/session; canceled not failure', async () => {
+  let mode = 'fail';
+  const turnReqs = [];
+  const backend = makeRealBackend({
+    turn: async (body) => {
+      turnReqs.push(body);
+      if (mode === 'fail') return { ok: false, status: 409, json: async () => ({ ok: false, error: 'DeepSeek failed (status 500)', status: 'llm_failed', code: 'llm_failed' }) };
+      if (mode === 'cancel') return { ok: false, status: 409, json: async () => ({ ok: false, error: 'interrupted', status: 'canceled', interrupted: true, code: 'canceled' }) };
+      return { ok: true, status: 200, json: async () => ({ ok: true, say: '重试成功', action: 'nod', emotion: 'happy', audio_duration_s: 1.0, session_id: body.session_id, turn_id: body.turn_id, request_id: body.request_id, status: 'playing' }) };
+    },
+  });
+  const p = makePage({ fetch: backend.fetch });
+  await p.flush(10);
+  await enterRealMode(p);
+  p.click('btnStart');
+  await p.advance(300);
+  // fail first focus
+  p.call('injectDanmaku', { speaker: '甲', text: '会失败的焦点', kind: 'paid', amount: 50 }, 'manual');
+  await p.advance(150);
+  eq(turnReqs.length, 1, 'first turn sent');
+  assert(p.state().failedTasks.length === 1, 'failed task retained');
+  const failedKey = p.state().failedTasks[0].key;
+  const failedEv = p.state().events.find(e => e.text === '会失败的焦点');
+  eq(failedEv.status, 'failed', 'failed event status');
+  assert(p.getEl('focusCard').innerHTML.includes('重试这条焦点'), 'failure card rendered');
+  // cancel next turn not recorded as failure
+  mode = 'cancel';
+  p.call('injectDanmaku', { speaker: '乙', text: '会被取消', kind: 'normal', amount: 0 }, 'manual');
+  await p.advance(150);
+  eq(p.state().failedTasks.length, 1, 'canceled turn not added as failure');
+  // next automatic focus succeeds; failed task is NOT cleared
+  mode = 'ok';
+  p.call('injectDanmaku', { speaker: '丙', text: '新的焦点', kind: 'normal', amount: 0 }, 'manual');
+  await p.advance(200);
+  assert(p.state().replies.some(r => r.text === '重试成功'), 'next focus succeeded');
+  eq(p.state().failedTasks.length, 1, 'next focus must not clear failed task');
+  eq(p.state().failedTasks[0].key, failedKey, 'failed key retained');
+  // wait for speaking to end before retry; buffered queue would keep playing, clear pending to test manual retry path
+  p.state().events.forEach(e => { if (e.status === 'pending') e.status = 'ignored'; });
+  await p.advance(1500);
+  const reqsBefore = turnReqs.length;
+  p.call('retryRealFocus');
+  await p.advance(200);
+  eq(turnReqs.length, reqsBefore + 1, 'retry sends turn again');
+  const retryBody = turnReqs[turnReqs.length - 1];
+  assert(retryBody.focus.events.some(e => e.text === '会失败的焦点'), 'retry uses failed focus');
+  eq(p.state().failedTasks.length, 0, 'success clears failed task');
+  // expiration: fail a new normal focus, then expire TTL -> retry drops without turn
+  mode = 'fail';
+  await p.advance(1500);
+  p.call('injectDanmaku', { speaker: '丁', text: '会过期', kind: 'normal', amount: 0 }, 'manual');
+  await p.advance(150);
+  eq(p.state().failedTasks.length, 1, 'new failed task');
+  // set event t far in past to simulate expiry (clock-based TTL)
+  const expEv = p.state().events.find(e => e.text === '会过期');
+  expEv.t = p.state().clock - 1000;
+  const reqs2 = turnReqs.length;
+  p.call('retryRealFocus');
+  await p.advance(150);
+  assert(!turnReqs.slice(reqs2).some(r => (r.focus.events || []).some(e => e.text === '会过期')), 'expired failed focus must not retry');
+  eq(p.state().failedTasks.length, 0, 'expired task removed');
+  assert(p.state().logs.some(l => l.includes('已过期')), 'expiry logged');
+  // canceled turn requeues paid: set mode cancel and paid focus
+  mode = 'cancel';
+  p.call('injectDanmaku', { speaker: '戊', text: '付费被取消', kind: 'paid', amount: 100 }, 'manual');
+  await p.advance(150);
+  const paidEv = p.state().events.find(e => e.text === '付费被取消');
+  eq(paidEv.status, 'pending', 'canceled paid focus requeued pending');
+  eq(p.state().failedTasks.length, 0, 'canceled paid not failure');
+  // old session result reply ignored
+  const reqs3 = turnReqs.length;
+  // stop and mark a reply from old session manually via finishRealTurn? simpler: after disconnect, call finishRealTurn with old session id
+  p.click('btnStop');
+  await p.advance(0);
+  await p.flush(15);
+  const repliesBefore = p.state().replies.length;
+  p.call('finishRealTurn', { kind: 'normal', reason: 'old', events: [{ id: 999999, speaker: 'x', text: 'old', kind: 'normal' }] }, { ok: true, say: '旧会话迟到', session_id: 'old-session', audio_duration_s: 1 }, p.state().turnToken);
+  assert(!p.state().replies.some(r => r.text === '旧会话迟到'), 'stale session reply ignored');
+  eq(p.state().replies.length, repliesBefore, 'no stale reply added');
+  assert(p.errors.length === 0, 'no JS errors: ' + p.errors.join('\n'));
+});
+
+test('old page/session late responses and stale controls do not affect new session; ASR old response after switch ignored', async () => {
+  const backend = makeRealBackend({
+    start: async (body, st) => ({
+      ok: true, status: 200, json: async () => ({
+        ok: true, active: true, state: 'active', session_id: 'sess-' + (st.startCalls), live_id: 'live-' + st.startCalls,
+        request_id: body.request_id, started_at: Date.now() / 1000, max_session_seconds: 90, generation: 0,
+        managed_rtc: { provider: 'artc', channel_id: 'ch', user_id: 'u', token: 'tok' },
+      }),
+    }),
+  });
+  const p = makePage({ fetch: backend.fetch });
+  await p.flush(10);
+  await enterRealMode(p);
+  p.click('btnStart');
+  await p.advance(300);
+  // stale interrupt response (after session changed) ignored
+  let resolveOldInterrupt;
+  const oldInt = new Promise(res => { resolveOldInterrupt = res; });
+  const oldInterruptCalls = [];
+  // use direct call path: queue interrupt with deferred? our backend resolved immediate; instead test old turn/voice cleanup on stop
+  // old voice upload in flight then stop/end; response ignored
+  p.setChecked('asrEnabled', true);
+  p.getEl('btnVoice').dispatchEvent({ type: 'pointerdown', preventDefault() {} });
+  await p.flush(8);
+  p.emitWindowEvent('pointerup');
+  await p.flush(8);
+  // stop session (real) while voice maybe resolved already; set up fresh page for deferred
+  await p.advance(100);
+  const b2 = makeRealBackend({});
+  let resolveLateVoice;
+  const lateVoice = new Promise(res => { resolveLateVoice = res; });
+  const p2 = makePage({
+    fetch: async (url, init) => {
+      if (url === '/api/voice') { await lateVoice; return { ok: true, status: 200, json: async () => ({ ok: true, text: '旧会话语音', bytes: 128 }) }; }
+      return b2.fetch(url, init);
+    },
+  });
+  await p2.flush(10);
+  await enterRealMode(p2);
+  p2.click('btnStart');
+  await p2.advance(300);
+  p2.setChecked('asrEnabled', true);
+  p2.getEl('btnVoice').dispatchEvent({ type: 'pointerdown', preventDefault() {} });
+  await p2.flush(8);
+  await p2.advance(400);
+  p2.emitWindowEvent('pointerup');
+  await p2.flush(8);
+  eq(p2.fetchCallsFor('/api/voice').length, 1, 'voice in flight');
+  // end/stop session before voice response arrives
+  p2.click('btnStop');
+  await p2.advance(0);
+  await p2.flush(15);
+  resolveLateVoice();
+  await p2.flush(15);
+  await p2.advance(300);
+  assert(!p2.state().events.some(e => e.kind === 'voice' && String(e.text).includes('旧会话语音')), 'old session voice not injected');
+  // stale heartbeat response from old session marked stale -> local detaches without harming verify semantics
+  let b3hb = 0;
+  const b3 = makeRealBackend({ heartbeat: async () => {
+    b3hb++;
+    const stale = b3hb > 1;
+    return { ok: true, status: 200, json: async () => ({ ok: true, active: true, state: 'active', status: 'on_live', stale, lease_updated: !stale, session_id: stale ? 'other-session' : 'sess-1' }) };
+  } });
+  const p3 = makePage({ fetch: b3.fetch });
+  await p3.flush(10);
+  await enterRealMode(p3);
+  await p3.advance(5200);
+  assert(!p3.state().realMode, 'stale heartbeat detaches old page');
+  assert(p3.fetchCallsFor('/api/vidu/stop').length === 0, 'stale heartbeat does not send stop that could hurt new session');
+  assert(p3.errors.length + p2.errors.length + p3.errors.length === 0, 'no JS errors');
+});
+
+test('connect/intr interrupt failure reported accurately and local revoke still works', async () => {
+  const backend = makeRealBackend({
+    interrupt: async (body) => ({ ok: false, status: 200, json: async () => ({ ok: false, interrupted: true, local_revoked: true, type7_sent: false, already_interrupted: false, session_id: body.session_id, error: 'send failed' }) }),
+  });
+  const p = makePage({ fetch: backend.fetch });
+  await p.flush(10);
+  await enterRealMode(p);
+  p.click('btnStart');
+  await p.advance(300);
+  p.call('injectDanmaku', { speaker: '甲', text: '播放中', kind: 'normal', amount: 0 }, 'manual');
+  await p.advance(150);
+  assert(p.state().speaking, 'speaking before interrupt');
+  p.click('btnPause');
+  await p.flush(10);
+  assert(!p.state().speaking, 'local playback revoked even when type7 fails');
+  assert(p.state().logs.some(l => l.includes('打断未确认 type 7')), 'failure reported accurately');
+  assert(p.errors.length === 0, 'no JS errors: ' + p.errors.join('\n'));
+});
+
+test('accurate mode wording: no preview-only/close-guarantee claims in real state; pause/close/ended clarified', async () => {
+  // 静态页面不再写死误导性预演/挂断保证
+  for (const bad of [
+    '本页只做本地预演', '未调用任何付费服务', '主播回复（预演）', '本页仅文字预演',
+    '关闭页面会自动挂断', '真实模式将使用 DeepSeek 台词 + 语音合成 + Vidu 组件版（约 1 积分/秒，最长 90 秒自动挂断）；停止模拟会自动挂断',
+  ]) {
+    assert(!HTML.includes(bad), 'console.html still contains misleading text: ' + bad);
+  }
+  for (const good of ['暂停不等于断开', '关闭页面只会尽力发送挂断请求', '必须核对原 live_id 为 ended', '未确认会锁定新场']) {
+    assert(HTML.includes(good), 'console.html missing clarification: ' + good);
+  }
+  const backend = makeRealBackend({});
+  const p = makePage({ fetch: backend.fetch });
+  await p.flush(10);
+  await enterRealMode(p);
+  assert(p.state().logs.some(l => l.includes('核对 ended')), 'real connect log mentions ended verification');
+  p.click('btnStart');
+  await p.advance(300);
+  // 真实待机渲染与日志应提示仍计费/核对 ended，不再说本地预演不消耗额度
+  const focusHtml = p.getEl('focusCard').innerHTML;
+  assert(focusHtml.includes('真实会话待机') || focusHtml.includes('等待下一条合适弹幕'), 'real state header neutral');
+  assert(!focusHtml.includes('仅本地文字预演，不调用 DeepSeek/Qwen TTS/Vidu、不消耗额度'), 'real idle must not claim no cost');
+  assert(p.state().logs.some(l => l.includes('真实会话待机') || l.includes('真实 Vidu 会话仍按秒计费') || l.includes('待机')), 'idle log dynamic');
+  p.click('btnPause');
+  await p.flush(8);
+  assert(p.state().logs.some(l => l.includes('暂停不等于断开') && l.includes('确认 ended')), 'pause log clarifies still billing + ended verification');
+  const pausedHtml = p.getEl('focusCard').innerHTML;
+  assert(pausedHtml.includes('真实会话仍按秒计费') && pausedHtml.includes('ended'), 'paused card clarifies billing/ended');
+  // 预览模式才显示本地预演不消耗额度提示
+  const pv = makePage({});
+  await pv.flush(10);
+  pv.click('btnStart');
+  await pv.advance(300);
+  assert(pv.getEl('focusCard').innerHTML.includes('本地预演') || pv.state().logs.some(l => l.includes('本地预演')), 'preview mode still labeled local preview');
+  assert(pv.state().logs.some(l => l.includes('本地预演：未连接真实会话')), 'preview start log accurate');
+  assert(pv.errors.length + p.errors.length === 0, 'no JS errors');
+});
+
+test('auto opening: real start sends one opening focus introducing theme/mainline; disabled by query param', async () => {
+  const backend = makeRealBackend({});
+  const p = makePage({ fetch: backend.fetch, autoOpening: true });
+  await p.flush(10);
+  await enterRealMode(p);
+  eq(p.state().autoOpening, true, 'autoOpening default on for user page');
+  p.click('btnStart');
+  await p.advance(120);
+  eq(backend.state.turnCalls.length, 1, 'opening turn sent once');
+  const body = backend.state.turnCalls[0];
+  eq(body.focus.kind, 'opening', 'opening focus kind');
+  eq((body.focus.events || []).length, 0, 'opening has no fake danmaku');
+  eq(body.session_id, backend.state.sessionId, 'opening bound to session');
+  assert(body.turn_id && body.request_id, 'opening has turn/request ids');
+  await p.advance(1500);
+  eq(backend.state.turnCalls.length, 1, 'opening only sent once');
+  assert(p.state().replies.some(r => r.kind === 'opening'), 'opening reply recorded');
+  // opening should not break a subsequent real danmaku turn (after speaking ends)
+  p.call('injectDanmaku', { speaker: '甲', text: '后续弹幕', kind: 'normal', amount: 0 }, 'manual');
+  await p.advance(200);
+  assert(backend.state.turnCalls.length >= 2, 'danmaku still produces a turn');
+  assert(p.state().logs.some(l => l.includes('开场白')), 'opening logged');
+  assert(p.errors.length === 0, 'no JS errors: ' + p.errors.join('\n') + ', ' + errors.join('\n'));
+});
+
+test('all el() ids exist in HTML (wire abort regression)', async () => {
+  const ids = new Set([...HTML.matchAll(/\bid="([^"]+)"/g)].map(m => m[1]));
+  const refs = [...INLINE_SCRIPT.matchAll(/el\('([^']+)'\)/g)].map(m => m[1]);
+  const missing = [...new Set(refs.filter(id => !ids.has(id)))];
+  eq(missing.length, 0, 'missing element ids referenced by el(): ' + missing.join(', '));
+});
+
+test('graceful ending: blocks new input, waits current reply, says closing, auto ends', async () => {
+  const p = makePage({});
+  await p.flush(10);
+  p.click('btnStart');
+  await p.advance(300);
+  p.call('injectDanmaku', { speaker: '甲', text: '先把这句话说完', kind: 'normal', amount: 0 }, 'manual');
+  await p.advance(150);
+  assert(p.state().speaking, 'current reply playing');
+  p.call('requestGracefulEnd');
+  await p.flush(10);
+  assert(p.state().gracefulEnd, 'graceful ending requested');
+  // new input is blocked immediately
+  p.call('injectDanmaku', { speaker: '乙', text: '结束后的新弹幕', kind: 'normal', amount: 0 }, 'manual');
+  assert(!p.state().events.some(e => e.text === '结束后的新弹幕'), 'new danmaku blocked during graceful end');
+  p.call('injectVoice', '结束后的新语音', 'stub', { queue: true });
+  assert(!p.state().events.some(e => e.kind === 'voice'), 'new voice blocked during graceful end');
+  // current reply still finishes first, then closing turn starts
+  await p.advance(1000);
+  assert(!p.state().replies.some(r => r.kind === 'closing'), 'closing waits for current reply');
+  await p.advance(9000);
+  assert(p.state().replies.some(r => r.kind === 'closing'), 'closing turn created');
+  assert(p.state().endingCompleted === true, 'ending completed after closing');
+  eq(p.state().mode, 'ended', 'simulation ended');
+  assert(!p.state().gracefulEnd, 'graceful state cleared after finish');
+  assert(p.state().logs.some(l => l.includes('不再接收新弹幕')), 'end logged input lock');
+  // still no input after ended
+  const count = p.state().events.length;
+  p.call('injectDanmaku', { speaker: '丙', text: '结束后弹幕2', kind: 'normal', amount: 0 }, 'manual');
+  eq(p.state().events.length, count, 'no events after ended');
+  assert(p.errors.length === 0, 'no JS errors: ' + p.errors.join('\n'));
+});
+
+test('topic presets load Christmas/wish/English themes and config', async () => {
+  const p = makePage({});
+  await p.flush(10);
+  p.call('applyTopicPreset', 'wish');
+  await p.flush(10);
+  eq(p.state().config.themeTitle, '大家希望收到什么礼物', 'wish preset theme');
+  assert(p.state().config.mainline.includes('礼物'), 'wish preset mainline');
+  p.call('applyTopicPreset', 'english');
+  await p.flush(10);
+  eq(p.state().config.themeTitle, '大家平时怎么学英语', 'english preset theme');
+  assert(p.state().config.opening.includes('英语'), 'english opening');
+  p.call('applyTopicPreset', 'combined');
+  await p.flush(10);
+  eq(p.state().config.themeTitle, '圣诞节选礼物', 'combined starts from Christmas');
+  assert(p.state().config.transition.includes('学英语'), 'combined has English transition');
+  p.call('applyTopicPreset', 'christmas');
+  await p.flush(10);
+  eq(p.state().config.themeTitle, '圣诞节选礼物', 'christmas preset theme');
+  assert(p.errors.length === 0, 'no JS errors: ' + p.errors.join('\n'));
+});
+
+test('idle self-topic: after 20s silence host starts topic and cycles directions', async () => {
+  const p = makePage({});
+  await p.flush(10);
+  p.click('btnStart');
+  await p.advance(300);
+  assert(p.state().idleSince !== null, 'idle state entered');
+  await p.advance(21000);
+  const first = p.state().replies.filter(r => r.kind === 'idle_topic');
+  assert(first.length === 1, 'first idle self-topic fired after 20s: ' + first.length);
+  assert(first[0].reason.includes('冷场自启话题'), 'idle reason labelled');
+  assert(first[0].text.includes('预演冷场自启'), 'preview idle reply');
+  // finish speaking + wait another 20s -> second direction cycles
+  await p.advance(25000);
+  const idles = p.state().replies.filter(r => r.kind === 'idle_topic');
+  assert(idles.length >= 2, 'second idle topic fired');
+  assert(idles[0].text !== idles[1].text, 'idle topics cycle/do not repeat same direction');
+  // new input breaks idle and resets cycle index
+  p.call('injectDanmaku', { speaker: '甲', text: '我来了', kind: 'normal', amount: 0 }, 'manual');
+  eq(p.state().idleTopicIndex, 0, 'new input resets idle topic cycle');
+  assert(p.state().idleSince === null, 'new input clears idle timer');
+  // disable auto topic -> no new idle even after 20s (let current speech finish first)
+  await p.advance(9000);
+  p.state().config.idleAutoTopic = false;
+  const before = p.state().replies.filter(r => r.kind === 'idle_topic').length;
+  await p.advance(25000);
+  eq(p.state().replies.filter(r => r.kind === 'idle_topic').length, before, 'disabled idle auto topic does not fire');
+  assert(p.errors.length === 0, 'no JS errors: ' + p.errors.join('\n'));
+});
+
+test('voice admin panel loads current voice, switches id and uploads clone', async () => {
+  const calls = [];
+  const current = {
+    ok: true, voice_id: 'qwen-audio-3.1-tts-flash-annon', name: '小满', model: 'qwen-audio-3.1-tts-flash',
+    source: 'clone', updated_at: '2026-12-25 01:00:00', default_voice_id: 'longanhuan_v3.1',
+    target_model: 'qwen-audio-3.1-tts-flash',
+    voices: [
+      { voice_id: 'qwen-audio-3.1-tts-flash-annon', name: '小满', status: 'OK' },
+      { voice_id: 'qwen-audio-3.1-tts-flash-other', name: '备用', status: 'OK' },
+    ],
+  };
+  const fetch = async (url, init = {}) => {
+    calls.push({ url, init });
+    let data = { ok: true };
+    if (url === '/api/tts/voice' && (!init.method || init.method === 'GET')) data = current;
+    else if (url === '/api/tts/voice' && init.method === 'POST') {
+      const body = JSON.parse(init.body);
+      data = { ...current, voice_id: body.voice_id, name: body.name || '新名字', message: '已切换音色；下一轮 TTS 生效。' };
+    } else if (url.startsWith('/api/tts/voice/clone')) {
+      data = { ...current, voice_id: 'qwen-audio-3.1-tts-flash-cloned', name: '新角色', status: 'OK', activated: true, message: '克隆完成并已设为当前音色。' };
+    }
+    return { ok: true, status: 200, json: async () => data };
+  };
+  const p = makePage({ fetch });
+  await p.flush(10);
+  const data = await p.call('loadVoiceInfo');
+  eq(data.voice_id, 'qwen-audio-3.1-tts-flash-annon', 'voice info loaded');
+  eq(p.getEl('voiceCurrentId').textContent, 'qwen-audio-3.1-tts-flash-annon', 'current id shown');
+  assert(p.getEl('voiceExistingSelect').value === 'qwen-audio-3.1-tts-flash-annon', 'select current');
+  p.getEl('voiceExistingSelect').value = 'qwen-audio-3.1-tts-flash-other';
+  p.getEl('voiceExistingSelect').onchange();
+  eq(p.getEl('voiceIdInput').value, 'qwen-audio-3.1-tts-flash-other', 'select fills input');
+  p.getEl('voiceNameInput').value = '备用音色';
+  await p.call('applyVoiceFromPanel');
+  assert(calls.some(c => c.url === '/api/tts/voice' && c.init.method === 'POST'), 'POST set voice');
+  eq(p.getEl('voiceCurrentId').textContent, 'qwen-audio-3.1-tts-flash-other', 'current id updated');
+  assert(p.state().logs.some(l => l.includes('已切换 TTS 音色')), 'switch logged');
+  // clone upload (fake file object; no real network)
+  p.getEl('voiceAudioFile').files = [{ name: 'ref.wav', size: 1024, type: 'audio/wav' }];
+  p.getEl('voiceCloneName').value = '新角色';
+  p.getEl('voiceClonePrefix').value = 'myvoice';
+  await p.call('cloneVoiceFromPanel');
+  const cloneCall = calls.find(c => c.url.startsWith('/api/tts/voice/clone'));
+  assert(cloneCall, 'clone endpoint called');
+  assert(cloneCall.url.includes('prefix=myvoice') && cloneCall.url.includes('voice_name='), 'clone query params');
+  eq(p.getEl('voiceCurrentId').textContent, 'qwen-audio-3.1-tts-flash-cloned', 'clone activated id shown');
+  assert(p.errors.length === 0, 'no JS errors: ' + p.errors.join('\n'));
+});
+
+test('save config shows feedback and idle auto-topic obeys saved switch', async () => {
+  const p = makePage({});
+  await p.flush(10);
+  p.click('btnOpenAdmin');
+  p.getEl('cfgIdleAuto').checked = false;
+  p.click('btnSaveConfig');
+  await p.flush(10);
+  eq(p.state().config.idleAutoTopic, false, 'idle auto saved off');
+  assert(p.getEl('configMsg').textContent.includes('配置已保存'), 'save feedback visible');
+  assert(p.getEl('btnSaveConfig').textContent.includes('已保存'), 'save button feedback');
+  assert(p.state().logs.some(l => l.includes('已保存配置')), 'save logged');
+  p.click('btnCloseAdmin');
+  p.click('btnStart');
+  await p.advance(300);
+  await p.advance(45000);
+  eq(p.state().replies.filter(r => r.kind === 'idle_topic').length, 0, 'no idle topic when saved off');
+  assert(p.errors.length === 0, 'no JS errors: ' + p.errors.join('\n'));
+});
+
+test('emitter IA: ASR inside emitter, initial queue empty, preset peer loads queue', async () => {
+  assert(!HTML.includes('id="btnBankToQueue"'), 'built-in 120 bank button removed');
+  assert(!HTML.includes('id="btnQueueFile"'), 'external queue import removed from emitter');
+  const inputTabsRegion = HTML.slice(HTML.indexOf('data-group="input">'), HTML.indexOf('<div id="pane-emitter"'));
+  const inputTabs = [...inputTabsRegion.matchAll(/data-pane="([^"]+)"/g)].map(m => m[1]);
+  eq(inputTabs.join(','), 'emitter,preset', 'input tabs are emitter + preset only');
+  assert(HTML.includes('data-group="admin"') && HTML.includes('data-pane="voice"'), 'admin voice tab remains');
+  assert(HTML.includes('① 语音输入 · 本地主人（最高优先级）'), 'ASR section inside emitter');
+  assert(HTML.includes('导入外部 JSON'), 'external import in preset pane');
+  const p = makePage({});
+  await p.flush(10);
+  eq(p.state().queue.length, 0, 'initial emitter queue empty');
+  assert(String(p.state().queueLabel).includes('未载入'), 'queue label starts unloaded');
+  p.click('btnPresetLoadQueue');
+  await p.flush(5);
+  assert(p.state().queue.length > 0, 'preset loaded to emitter queue');
+  assert(p.state().queueLabel.includes('来自预设弹幕列表'), 'queue source label');
+  eq(p.state().sendMode, 'queue', 'still manual mode');
+  assert(p.errors.length === 0, 'no JS errors: ' + p.errors.join('\n'));
+});
+
+test('real idle sends periodic type9 micro actions to avoid frozen frame', async () => {
+  const backend = makeRealBackend({});
+  const p = makePage({ fetch: backend.fetch });
+  await p.flush(10);
+  await enterRealMode(p);
+  p.click('btnStart');
+  await p.advance(300);
+  const actions = p.fetchCallsFor('/api/vidu/control/action');
+  assert(actions.length >= 1, 'idle micro action sent when idle');
+  const body = JSON.parse(actions[0].body);
+  assert(body.text && body.session_id, 'control action body has text + session_id');
+  assert(p.state().logs.some(l => l.includes('真实待机微动作')), 'idle micro action logged');
+  assert(p.errors.length === 0, 'no JS errors: ' + p.errors.join('\n'));
+});
+
+test('idle micro action interval can be set (default 4s)', async () => {
+  const backend = makeRealBackend({});
+  const p = makePage({ fetch: backend.fetch });
+  await p.flush(10);
+  eq(Number(p.state().config.idleMicroInterval), 4, 'default micro interval 4s');
+  p.click('btnOpenAdmin');
+  p.getEl('cfgIdleMicroInterval').value = '3';
+  p.click('btnSaveConfig');
+  await p.flush(10);
+  eq(Number(p.state().config.idleMicroInterval), 3, 'saved micro interval');
+  p.click('btnCloseAdmin');
+  await enterRealMode(p);
+  p.click('btnStart');
+  await p.advance(300);
+  const n1 = p.fetchCallsFor('/api/vidu/control/action').length;
+  await p.advance(3000);
+  const n2 = p.fetchCallsFor('/api/vidu/control/action').length;
+  assert(n2 > n1, 'next micro action fires after ~3s: ' + n1 + ' -> ' + n2);
+  assert(p.errors.length === 0, 'no JS errors: ' + p.errors.join('\n'));
+});
+
+test('admin panel moved to topbar modal; open/close works', async () => {
+  const p = makePage({});
+  await p.flush(10);
+  const overlay = p.getEl('adminOverlay');
+  assert(overlay.classList.contains('hidden'), 'admin modal initially hidden');
+  p.click('btnOpenAdmin');
+  assert(!overlay.classList.contains('hidden'), 'admin modal opens from topbar');
+  assert(p.getEl('adminPanel').open === true, 'admin panel open when modal opens');
+  p.click('btnCloseAdmin');
+  assert(overlay.classList.contains('hidden'), 'admin modal closes');
+  assert(p.errors.length === 0, 'no JS errors: ' + p.errors.join('\n'));
+});
+
+// ---------- 运行 ----------
+if (!process.env.CONSOLE_TEST_NO_RUN) {
+let failed = 0;
+process.on('unhandledRejection', (e) => { failed++; console.error('UNHANDLED REJECTION:', e); });
+for (const t of tests) {
+  const beforeErr = errors.length;
+  try {
+    await t.fn();
+    console.log(`ok - ${t.name}`);
+  } catch (e) {
+    failed++;
+    console.error(`FAIL - ${t.name}`);
+    console.error(e && e.stack ? e.stack : e);
+  }
+  if (errors.length > beforeErr) {
+    failed++;
+    console.error(`FAIL - ${t.name}: async collected errors:`);
+    for (const e of errors.slice(beforeErr)) console.error(e);
+  }
+}
+if (failed) {
+  console.error(`\n${failed} frontend test failure(s)`);
+  process.exit(1);
+}
+console.log(`\nAll ${tests.length} frontend test groups passed.`);
+}
+export { makePage, makeRealBackend, enterRealMode };

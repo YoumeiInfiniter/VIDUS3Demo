@@ -1,0 +1,189 @@
+[
+  {
+    "speaker": "米粒",
+    "text": "圣诞节你们准备怎么过呀？",
+    "kind": "normal"
+  },
+  {
+    "speaker": "老周",
+    "text": "我先说，我今年想收到一个会按摩的泡脚桶。",
+    "kind": "normal"
+  },
+  {
+    "speaker": "阿柚",
+    "text": "圣诞礼物最重要的是心意还是价格？",
+    "kind": "normal"
+  },
+  {
+    "speaker": "可乐",
+    "text": "我去年收到一盒袜子，五双一模一样。",
+    "kind": "normal"
+  },
+  {
+    "speaker": "路人甲",
+    "text": "哈哈哈五双袜子可以穿一周。",
+    "kind": "normal"
+  },
+  {
+    "speaker": "路人乙",
+    "text": "圣诞节最怕收到那种用不上的摆件。",
+    "kind": "normal"
+  },
+  {
+    "speaker": "老周",
+    "text": "我开花店的，今年圣诞花束订单已经排满了。",
+    "kind": "paid",
+    "amount": 30
+  },
+  {
+    "speaker": "米粒",
+    "text": "那老周送客户什么圣诞礼物比较稳？",
+    "kind": "normal"
+  },
+  {
+    "speaker": "路人丙",
+    "text": "我投巧克力一票，安全不出错。",
+    "kind": "normal"
+  },
+  {
+    "speaker": "酒酒",
+    "text": "送书怎么样？我去年送朋友一本英语原版小说。",
+    "kind": "normal"
+  },
+  {
+    "speaker": "可乐",
+    "text": "英语原版书对不爱看书的人来说是折磨。",
+    "kind": "normal"
+  },
+  {
+    "speaker": "阿柚",
+    "text": "送耳机吧，通勤打游戏都能用。",
+    "kind": "normal"
+  },
+  {
+    "speaker": "路人丁",
+    "text": "耳机要挑对，送错型号很尴尬。",
+    "kind": "normal"
+  },
+  {
+    "speaker": "小满",
+    "text": "我觉得自己做的贺卡比买的更走心。",
+    "kind": "normal"
+  },
+  {
+    "speaker": "老周",
+    "text": "手工礼物是走心，但我手残。",
+    "kind": "normal"
+  },
+  {
+    "speaker": "米粒",
+    "text": "圣诞树上的挂饰算礼物吗哈哈。",
+    "kind": "normal"
+  },
+  {
+    "speaker": "路人甲",
+    "text": "圣诞节当然要交换礼物，社死现场。",
+    "kind": "normal"
+  },
+  {
+    "speaker": "阿柚",
+    "text": "我们公司去年抽到的礼物是印着老板头像的抱枕。",
+    "kind": "normal"
+  },
+  {
+    "speaker": "可乐",
+    "text": "笑死，这谁顶得住。",
+    "kind": "normal"
+  },
+  {
+    "speaker": "路人乙",
+    "text": "我准备给朋友送一套单词卡，顺便督促他学英语。",
+    "kind": "normal"
+  },
+  {
+    "speaker": "米粒",
+    "text": "这是什么魔鬼圣诞礼物。",
+    "kind": "normal"
+  },
+  {
+    "speaker": "老周",
+    "text": "说到学英语，我最近还想报个口语班，但一直没行动。",
+    "kind": "paid",
+    "amount": 50
+  },
+  {
+    "speaker": "路人丙",
+    "text": "礼物送网课也不错，就是怕对方觉得在催他学习。",
+    "kind": "normal"
+  },
+  {
+    "speaker": "阿柚",
+    "text": "我室友收到过英语四六级真题，当场脸绿了。",
+    "kind": "normal"
+  },
+  {
+    "speaker": "可乐",
+    "text": "哈哈哈哈这确实是礼物刺客。",
+    "kind": "normal"
+  },
+  {
+    "speaker": "酒酒",
+    "text": "圣诞节你们会写愿望清单吗？",
+    "kind": "normal"
+  },
+  {
+    "speaker": "小满",
+    "text": "会呀，我每年都写，但从来没人按清单送。",
+    "kind": "normal"
+  },
+  {
+    "speaker": "路人丁",
+    "text": "我今年的愿望是不要加班。",
+    "kind": "normal"
+  },
+  {
+    "speaker": "路人甲",
+    "text": "圣诞老人听了都得摇头。",
+    "kind": "normal"
+  },
+  {
+    "speaker": "米粒",
+    "text": "你们最希望收到什么礼物？认真说。",
+    "kind": "normal"
+  },
+  {
+    "speaker": "老周",
+    "text": "我投实用的，比如保温杯、按摩仪、好点的耳机。",
+    "kind": "normal"
+  },
+  {
+    "speaker": "阿柚",
+    "text": "我想要那种可以自己挑的礼物卡。",
+    "kind": "normal"
+  },
+  {
+    "speaker": "路人乙",
+    "text": "我希望能收到一张去旅行的机票。",
+    "kind": "normal"
+  },
+  {
+    "speaker": "可乐",
+    "text": "我认真想要一把吉他，学会了天天弹给室友听。",
+    "kind": "normal"
+  },
+  {
+    "speaker": "路人甲",
+    "text": "吉他好啊，那你得先问室友同不同意。",
+    "kind": "normal"
+  },
+  {
+    "speaker": "米粒",
+    "text": "你们有没有收到过最难忘的圣诞礼物？",
+    "kind": "normal"
+  },
+  {
+    "speaker": "酒酒",
+    "text": "我收到过朋友手写的信，到现在还留着。",
+    "kind": "normal"
+  }
+]

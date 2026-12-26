@@ -1,0 +1,195 @@
+[
+  {
+    "speaker": "米粒",
+    "text": "大家平时都怎么学英语呀？",
+    "kind": "normal"
+  },
+  {
+    "speaker": "老周",
+    "text": "我每天通勤听英语播客，听不太懂也硬听。",
+    "kind": "normal"
+  },
+  {
+    "speaker": "阿柚",
+    "text": "我用背单词软件，坚持三天就算胜利。",
+    "kind": "normal"
+  },
+  {
+    "speaker": "可乐",
+    "text": "哈哈哈三天已经很厉害了。",
+    "kind": "normal"
+  },
+  {
+    "speaker": "路人甲",
+    "text": "看美剧，不看字幕能练听力。",
+    "kind": "normal"
+  },
+  {
+    "speaker": "路人乙",
+    "text": "看剧练口语容易学一堆奇怪的台词。",
+    "kind": "normal"
+  },
+  {
+    "speaker": "酒酒",
+    "text": "我喜欢跟读，放一句暂停读一句。",
+    "kind": "normal"
+  },
+  {
+    "speaker": "小满",
+    "text": "影子跟读真的很有效，就是嘴会抽筋。",
+    "kind": "normal"
+  },
+  {
+    "speaker": "老周",
+    "text": "我报过口语班，结果一开口就紧张。",
+    "kind": "paid",
+    "amount": 60
+  },
+  {
+    "speaker": "米粒",
+    "text": "花钱报课之后是不是更有动力？",
+    "kind": "normal"
+  },
+  {
+    "speaker": "可乐",
+    "text": "我报课之前最有动力，交完钱就没动力了。",
+    "kind": "normal"
+  },
+  {
+    "speaker": "阿柚",
+    "text": "背单词我只背例句，不背单词表。",
+    "kind": "normal"
+  },
+  {
+    "speaker": "路人丁",
+    "text": "语法怎么学？我一看到从句就头大。",
+    "kind": "normal"
+  },
+  {
+    "speaker": "路人甲",
+    "text": "我觉得先能说，语法慢慢补。",
+    "kind": "normal"
+  },
+  {
+    "speaker": "路人乙",
+    "text": "对，敢开口比完美重要。",
+    "kind": "normal"
+  },
+  {
+    "speaker": "酒酒",
+    "text": "我每天早上读十分钟英语，已经坚持两个月了。",
+    "kind": "normal"
+  },
+  {
+    "speaker": "米粒",
+    "text": "每天十分钟这个习惯好，适合当圣诞礼物送给自己。",
+    "kind": "normal"
+  },
+  {
+    "speaker": "老周",
+    "text": "送人英语书或网课，其实要看对方想不想学。",
+    "kind": "paid",
+    "amount": 30
+  },
+  {
+    "speaker": "阿柚",
+    "text": "我觉得如果收到英语学习礼物，最好也一起陪着学。",
+    "kind": "normal"
+  },
+  {
+    "speaker": "可乐",
+    "text": "有道理，一个人背单词太难坚持了。",
+    "kind": "normal"
+  },
+  {
+    "speaker": "路人丙",
+    "text": "我英语听力是看无字幕动画片练起来的。",
+    "kind": "normal"
+  },
+  {
+    "speaker": "米粒",
+    "text": "这个办法好玩，也不会太有压力。",
+    "kind": "normal"
+  },
+  {
+    "speaker": "小满",
+    "text": "我试过找语伴，但是会紧张不知道说什么。",
+    "kind": "normal"
+  },
+  {
+    "speaker": "路人甲",
+    "text": "可以先从每天三句自我介绍开始。",
+    "kind": "normal"
+  },
+  {
+    "speaker": "路人乙",
+    "text": "用 AI 陪练口语可以吗？",
+    "kind": "normal"
+  },
+  {
+    "speaker": "老周",
+    "text": "可以，但别只看不说，开口才有效。",
+    "kind": "normal"
+  },
+  {
+    "speaker": "阿柚",
+    "text": "我背单词最大的问题是第二天就忘。",
+    "kind": "normal"
+  },
+  {
+    "speaker": "可乐",
+    "text": "那就第二天再背一遍，忘记很正常。",
+    "kind": "normal"
+  },
+  {
+    "speaker": "酒酒",
+    "text": "我觉得学英语最难的是坚持，不是方法。",
+    "kind": "normal"
+  },
+  {
+    "speaker": "米粒",
+    "text": "那大家关于坚持有什么招？",
+    "kind": "normal"
+  },
+  {
+    "speaker": "路人丁",
+    "text": "把学习变成每天的固定仪式，比如边喝咖啡边听。",
+    "kind": "normal"
+  },
+  {
+    "speaker": "阿柚",
+    "text": "我会和朋友互相打卡，谁断了请喝奶茶。",
+    "kind": "normal"
+  },
+  {
+    "speaker": "老周",
+    "text": "我给自己定目标：圣诞节前学会用英语点一杯咖啡。",
+    "kind": "paid",
+    "amount": 60
+  },
+  {
+    "speaker": "米粒",
+    "text": "这个目标很应景，圣诞礼物就送自己一个口语机会。",
+    "kind": "normal"
+  },
+  {
+    "speaker": "可乐",
+    "text": "会点咖啡也算会用英语，挺好的。",
+    "kind": "normal"
+  },
+  {
+    "speaker": "小满",
+    "text": "我觉得每天开口说五分钟，比背一百个单词有用。",
+    "kind": "normal"
+  },
+  {
+    "speaker": "路人甲",
+    "text": "那从今天开始试试，反正圣诞节也要到了。",
+    "kind": "normal"
+  },
+  {
+    "speaker": "酒酒",
+    "text": "大家圣诞快乐，学英语也要快乐。",
+    "kind": "normal"
+  }
+]

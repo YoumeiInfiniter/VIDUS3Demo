@@ -1,0 +1,421 @@
+{
+  "version": 1,
+  "default_profile": "closeup_emotional_female",
+  "profiles": {
+    "closeup_emotional_female": {
+      "label": "近景·情感陪伴女主播",
+      "description": "半身近景、面对面聊天。动作偏轻、生活化；不说话时做自然待机小动作，说话时只从对话动作库选轻微动作。",
+      "idle_motion": {
+        "enabled": true,
+        "source": "mixed",
+        "recommend": "intelligent",
+        "scheduling": {
+          "motion_interval": 12,
+          "rest_after_motion": 4
+        },
+        "motions": [
+          {
+            "name": "放松坐姿",
+            "content": "保持自然坐姿，身体随着呼吸轻微起伏，视线温柔地看向镜头",
+            "weight": 2.2,
+            "description": "安静待机时最自然的状态"
+          },
+          {
+            "name": "轻理头发",
+            "content": "轻轻抬手把耳边的一缕头发拨到耳后，然后自然把手放下",
+            "weight": 0.9,
+            "description": "待机时偶尔整理仪表"
+          },
+          {
+            "name": "扶耳机",
+            "content": "轻轻扶一下耳机，随后把手放回腿上",
+            "weight": 0.6,
+            "description": "偶尔的小习惯动作"
+          },
+          {
+            "name": "轻轻点头",
+            "content": "看着镜头轻轻点一下头，露出淡淡的笑",
+            "weight": 0.8,
+            "description": "安静时自然回应"
+          },
+          {
+            "name": "靠回椅背",
+            "content": "稍微靠回椅背，放松肩膀，歪头看一眼镜头",
+            "weight": 0.7,
+            "description": "待机时短暂放松"
+          }
+        ]
+      },
+      "conversation_gestures": [
+        {
+          "id": "hair_tuck",
+          "label": "撩头发",
+          "motion": "一边说话一边轻轻抬手把耳边的头发别到耳后",
+          "contexts": [
+            "被夸",
+            "害羞",
+            "放松"
+          ],
+          "cooldown_s": 25,
+          "weight": 1.0
+        },
+        {
+          "id": "chin_rest",
+          "label": "托下巴",
+          "motion": "一边说话一边用手指轻轻托一下下巴，若有所思地看向镜头",
+          "contexts": [
+            "思考",
+            "听人说话"
+          ],
+          "cooldown_s": 30,
+          "weight": 1.0
+        },
+        {
+          "id": "wink",
+          "label": "轻wink",
+          "motion": "说话时对着镜头自然眨一下眼，带一点俏皮的笑意",
+          "contexts": [
+            "开玩笑",
+            "开心",
+            "互动"
+          ],
+          "cooldown_s": 40,
+          "weight": 0.6
+        },
+        {
+          "id": "laugh_cover",
+          "label": "掩嘴笑",
+          "motion": "被逗笑时一边笑一边抬手轻轻遮一下嘴角，随后放下",
+          "contexts": [
+            "好笑",
+            "被夸"
+          ],
+          "cooldown_s": 25,
+          "weight": 0.9
+        },
+        {
+          "id": "hand_chest",
+          "label": "手抚胸口",
+          "motion": "一边说话一边把手轻轻放在胸前，真诚地看着镜头",
+          "contexts": [
+            "真诚",
+            "感动"
+          ],
+          "cooldown_s": 30,
+          "weight": 0.7
+        },
+        {
+          "id": "lean_in",
+          "label": "前倾靠近",
+          "motion": "一边说话一边稍微前倾靠近镜头，像在分享一个小秘密",
+          "contexts": [
+            "分享秘密",
+            "认真解释"
+          ],
+          "cooldown_s": 40,
+          "weight": 0.7
+        },
+        {
+          "id": "head_tilt",
+          "label": "歪头倾听",
+          "motion": "一边听一边轻轻歪头，眼神专注地看向镜头",
+          "contexts": [
+            "倾听",
+            "思考"
+          ],
+          "cooldown_s": 20,
+          "weight": 0.9
+        },
+        {
+          "id": "soft_nod",
+          "label": "轻轻点头",
+          "motion": "一边说话一边轻轻点头",
+          "contexts": [
+            "肯定",
+            "鼓励"
+          ],
+          "cooldown_s": 15,
+          "weight": 1.0
+        },
+        {
+          "id": "wave_hi",
+          "label": "对镜头挥手",
+          "motion": "自然地面向镜头挥挥手",
+          "contexts": [
+            "打招呼",
+            "告别",
+            "开心"
+          ],
+          "cooldown_s": 20,
+          "weight": 0.9
+        }
+      ],
+      "avoid_actions": [
+        {
+          "pattern": "抠手|抠手指|抠抠手|扣手",
+          "reason": "出戏"
+        },
+        {
+          "pattern": "左右晃头|摇头晃脑|左右乱看|东张西望",
+          "reason": "说话/倾听时显得不专注"
+        },
+        {
+          "pattern": "转圈|转一圈|转个圈|原地转|转身",
+          "reason": "Vidu 实时全身转向不稳定"
+        },
+        {
+          "pattern": "脱鞋|穿鞋|蹲下|坐到地上|坐地上|摸脚",
+          "reason": "下半身/地面接触动作不稳定"
+        },
+        {
+          "pattern": "走远|走到远处|走回来|镜头跟随|走到镜头前",
+          "reason": "空间走动+镜头跟随易导致背景错乱"
+        }
+      ],
+      "thinking_motion": "安静看向镜头，轻轻歪一下头，身体保持轻微呼吸晃动，像在认真思考怎么回应"
+    },
+    "ecommerce_presenter": {
+      "label": "电商·带货/产品展示主播",
+      "description": "中景或全景带货，重点是产品展示和讲解。待机动作克制，不做撩头发、托下巴等卖萌动作；拿产品需要 object 参考图。",
+      "idle_motion": {
+        "enabled": true,
+        "source": "custom",
+        "recommend": "random",
+        "scheduling": {
+          "motion_interval": 15,
+          "rest_after_motion": 5
+        },
+        "motions": [
+          {
+            "name": "自然站姿",
+            "content": "保持自然站姿或坐姿，身体微微调整重心，视线看向镜头",
+            "weight": 2.0,
+            "description": "带货待机"
+          },
+          {
+            "name": "整理产品",
+            "content": "轻轻整理一下面前的产品摆放，让它们更整齐",
+            "weight": 1.0,
+            "description": "展示台整理"
+          },
+          {
+            "name": "点头示意",
+            "content": "看向镜头轻轻点头，露出专业友好的微笑",
+            "weight": 0.8,
+            "description": "等待观众时"
+          }
+        ]
+      },
+      "conversation_gestures": [
+        {
+          "id": "present_product",
+          "label": "举起产品展示",
+          "motion": "一边说话一边把产品举到镜头前展示细节",
+          "contexts": [
+            "产品介绍",
+            "答疑"
+          ],
+          "cooldown_s": 20,
+          "weight": 1.2,
+          "requires": "object_reference"
+        },
+        {
+          "id": "point_product",
+          "label": "指向产品",
+          "motion": "一边说话一边伸手指向产品",
+          "contexts": [
+            "讲解卖点"
+          ],
+          "cooldown_s": 20,
+          "weight": 1.0
+        },
+        {
+          "id": "turn_product",
+          "label": "转动产品",
+          "motion": "一边说话一边轻轻转动产品，让镜头看清侧面",
+          "contexts": [
+            "展示细节"
+          ],
+          "cooldown_s": 25,
+          "weight": 0.9,
+          "requires": "object_reference"
+        },
+        {
+          "id": "lean_product",
+          "label": "产品靠近镜头",
+          "motion": "稍微前倾，把产品托近镜头",
+          "contexts": [
+            "重点推荐"
+          ],
+          "cooldown_s": 25,
+          "weight": 0.8,
+          "requires": "object_reference"
+        },
+        {
+          "id": "open_hands",
+          "label": "双手展开介绍",
+          "motion": "一边说话一边自然张开双手介绍",
+          "contexts": [
+            "介绍",
+            "总结"
+          ],
+          "cooldown_s": 20,
+          "weight": 1.0
+        },
+        {
+          "id": "nod_confirm",
+          "label": "点头确认",
+          "motion": "一边说话一边肯定地点头",
+          "contexts": [
+            "确认",
+            "回答"
+          ],
+          "cooldown_s": 15,
+          "weight": 0.9
+        },
+        {
+          "id": "wave",
+          "label": "挥手",
+          "motion": "自然地面向镜头挥挥手",
+          "contexts": [
+            "打招呼",
+            "告别"
+          ],
+          "cooldown_s": 20,
+          "weight": 0.8
+        }
+      ],
+      "avoid_actions": [
+        {
+          "pattern": "抠手|抠手指|抠抠手|扣手",
+          "reason": "出戏"
+        },
+        {
+          "pattern": "撩头发|托下巴|wink",
+          "reason": "带货场景不需要"
+        },
+        {
+          "pattern": "左右晃头|摇头晃脑|东张西望",
+          "reason": "不专业"
+        },
+        {
+          "pattern": "转圈|转一圈|转个圈|原地转|转身",
+          "reason": "Vidu 实时全身转向不稳定"
+        },
+        {
+          "pattern": "脱鞋|穿鞋|蹲下|坐到地上|坐地上|走远|镜头跟随",
+          "reason": "不稳定动作"
+        }
+      ],
+      "thinking_motion": "看向镜头轻轻点头，保持自然站姿和轻微重心变化，像在思考怎么介绍"
+    },
+    "general_live": {
+      "label": "通用·半身闲聊/访谈主播",
+      "description": "通用半身直播，轻微手势与倾听动作；不默认加入卖萌动作，适合访谈/聊天/杂谈。",
+      "idle_motion": {
+        "enabled": true,
+        "source": "mixed",
+        "recommend": "intelligent",
+        "scheduling": {
+          "motion_interval": 12,
+          "rest_after_motion": 4
+        },
+        "motions": [
+          {
+            "name": "放松坐姿",
+            "content": "保持自然坐姿，身体随着呼吸轻微起伏，视线看向镜头",
+            "weight": 2.0,
+            "description": "安静待机"
+          },
+          {
+            "name": "轻轻点头",
+            "content": "看着镜头轻轻点一下头",
+            "weight": 0.8,
+            "description": "待机响应"
+          },
+          {
+            "name": "靠回椅背",
+            "content": "稍微靠回椅背，放松肩膀",
+            "weight": 0.6,
+            "description": "短暂放松"
+          }
+        ]
+      },
+      "conversation_gestures": [
+        {
+          "id": "soft_nod",
+          "label": "轻轻点头",
+          "motion": "一边说话一边轻轻点头",
+          "contexts": [
+            "肯定",
+            "鼓励"
+          ],
+          "cooldown_s": 15,
+          "weight": 1.0
+        },
+        {
+          "id": "head_tilt",
+          "label": "歪头倾听",
+          "motion": "一边听一边轻轻歪头，眼神专注地看向镜头",
+          "contexts": [
+            "倾听",
+            "思考"
+          ],
+          "cooldown_s": 20,
+          "weight": 0.9
+        },
+        {
+          "id": "lean_in",
+          "label": "前倾靠近",
+          "motion": "一边说话一边稍微前倾靠近镜头",
+          "contexts": [
+            "认真解释"
+          ],
+          "cooldown_s": 35,
+          "weight": 0.7
+        },
+        {
+          "id": "open_hands",
+          "label": "双手展开",
+          "motion": "一边说话一边自然张开双手解释",
+          "contexts": [
+            "解释",
+            "介绍"
+          ],
+          "cooldown_s": 20,
+          "weight": 0.9
+        },
+        {
+          "id": "wave_hi",
+          "label": "对镜头挥手",
+          "motion": "自然地面向镜头挥挥手",
+          "contexts": [
+            "打招呼",
+            "告别"
+          ],
+          "cooldown_s": 20,
+          "weight": 0.9
+        }
+      ],
+      "avoid_actions": [
+        {
+          "pattern": "抠手|抠手指|抠抠手|扣手",
+          "reason": "出戏"
+        },
+        {
+          "pattern": "左右晃头|摇头晃脑|东张西望",
+          "reason": "显得不专注"
+        },
+        {
+          "pattern": "转圈|转一圈|转个圈|原地转|转身",
+          "reason": "Vidu 实时全身转向不稳定"
+        },
+        {
+          "pattern": "脱鞋|穿鞋|蹲下|坐到地上|坐地上|走远|镜头跟随",
+          "reason": "不稳定动作"
+        }
+      ],
+      "thinking_motion": "自然看向镜头，轻轻歪头，保持放松姿态和轻微呼吸晃动"
+    }
+  }
+}
