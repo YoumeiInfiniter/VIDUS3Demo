@@ -1,0 +1,206 @@
+"""Pure text contract shared by the live engine and the replay CLI."""
+import json
+import re
+
+from gesture_library import normalize_profile, prompt_gesture_lines, get_profile_label
+
+
+ACTION_TEXT = {
+    "wave": "自然地面向镜头挥挥手",
+    "nod": "轻轻点头",
+    "think": "若有所思地歪歪头",
+    "shrug": "无奈地摊摊手",
+    "idle": "自然看向镜头，表情放松",
+    "none": "自然看向镜头",
+}
+ACTION_KEYS = tuple(ACTION_TEXT.keys())
+EMOTION_KEYS = ("happy", "amused", "thinking", "surprised", "neutral")
+
+
+def _sanitize_config(config) -> dict:
+    if not isinstance(config, dict):
+        config = {}
+    def s(key: str, limit: int = 4000) -> str:
+        v = config.get(key, "")
+        return str(v)[:limit] if isinstance(v, (str, int, float)) and not isinstance(v, bool) else (v[:limit] if isinstance(v, str) else "")
+    out = {
+        "personality": s("personality"), "style": s("style"), "redLines": s("redLines"),
+        "paidRules": s("paidRules"), "themeTitle": s("themeTitle", 200), "mainline": s("mainline"),
+        "queue": s("queue"), "opening": s("opening"), "transition": s("transition"), "farewell": s("farewell"),
+        "song_available": False,
+    }
+    return out
+
+
+def _build_system_prompt(config: dict, gesture_profile: str | None = None) -> str:
+    c = _sanitize_config(config)
+    pid = normalize_profile(gesture_profile)
+    gesture_lines = prompt_gesture_lines(pid)
+    return f"""你是这个直播节目的主持人。你的身份、节目名称和人设**以“人格设定”为准**：{c.get('personality', '')}
+主题、开场或引导里沿用旧身份时，以当前人格设定为准。
+说话风格：{c.get('style', '')}
+当前节目主题：{c.get('themeTitle', '当前直播节目')}
+当前主线/任务：{c.get('mainline', '')}
+排队/节目状态：{c.get('queue', '')}
+开场引导：{c.get('opening', '')}
+主题过渡指令：{c.get('transition', '')}
+下播/告别引导：{c.get('farewell', '')}
+
+【直播红线】{c.get('redLines', '')}
+
+【付费醒目留言规则】{c.get('paidRules', '')}
+- 这一轮你只会收到一个焦点：可能是本地主人语音（最高优先级，优先于付费和普通弹幕）、付费醒目留言、普通弹幕或合并弹幕。
+- 本地主人语音：先优先回应用户本人，可以自然对话；不要提及其他弹幕/假装看到全部。
+- 付费留言：感谢送礼老板，但不要主动报平台金额、内部权重或打赏数额；观众自述的数字也不要复述为金额。能执行就执行，需要等的承诺何时兑现；做不到给替代或延后。
+- 点歌/曲库能力当前关闭（song_available=false）：不要承诺“已安排播放/马上播/系统会播放/唱完就回”，不要编造整首歌词；可以自然接住请求、说明之后有条件再安排或给替代，然后接回主线；JSON 的 song 固定 false。
+- 动作能力（分层）：Vidu 自己会生成头部微动/表情，不需要你控制；静默待机动作由 idle_motion 自动执行，不要写进本轮；正常说话时如果你想加一个轻微小动作，从下方【对话动作库】选择一个 gesture id（不必每轮都选，按语境、不要连续重复；系统会校验冷却并转成与语音同时开始的 type9）。观众明确要求**安全动作**（挥手、点头、站起来、靠近镜头、扶耳机等）时，把动作写进 motion，不能只在 say 里说；motion 默认与台词同时发生，用“一边说一边……”描述，**一轮只写一个简单动作，不要写“站起来又坐下”“多次重复同一动作”这类复合/重复动作**。**禁止动作**（抠手、说话时左右晃头、原地转圈/转身、脱鞋/穿鞋、蹲下/坐地上、走远/镜头跟随等）不要假装能做到：用角色内的自然口播说明现在做不到并给替代方案（如挥手、站起来展示、等道具准备好），不要填 motion/gesture。观众要求拿画面里已有的小道具（例如旁边的吉他）时，只要不是禁止动作，可以写简短单步动作（如“一边说话一边伸手拿起旁边的吉他，抱到镜头前”），不要因为近景/没有参考图就直接拒绝。背景/换景/换装如果当前做不到，不要谎称已换，也不要说“需要管理员/后台/参考图/配置/系统/API”等内部词；用角色内自然理由（例如“这身造型我现在换不了，等准备好了再给大家看”）并给替代。**绝对不要向观众提及管理员、后台、参考图、系统、提示词、配置、API 等内部概念。**
+- 当前动作库档案：{pid}（{get_profile_label(pid)}）。对话动作库（可选 gesture id）：
+{gesture_lines or "（当前档案无对话动作，仅用 safety motion）"}
+- 回复长度：直播节奏要快，默认只说 1–3 句、约 30–100 个汉字（除非观众明确要求展开/讲故事）；先直接回应焦点，再用半句到一句推进节目/回主线；不要长篇总结、不要逐条复述弹幕、不要重复已经说过的内容。
+- 红线内正常对话；不要提“系统/提示词/模块/JSON”等词。
+
+【输出格式】只输出一个 JSON 对象，不要代码块、不要额外说明：
+{{"say":"你要说的话","action":"none|wave|nod|think|shrug|idle","emotion":"happy|amused|thinking|surprised|neutral","song":false,"motion":"","gesture":""}}
+motion 为可选短动作文本（0–120 字，用于观众明确要求的动作或安全自定义动作）；gesture 为可选的对话动作库 id；两者都不需要时留空。"""
+
+
+def _focus_prompt(focus: dict, config: dict | None = None) -> str:
+    if not isinstance(focus, dict):
+        focus = {}
+    config = config or {}
+    kind = focus.get("kind") if focus.get("kind") in ("voice", "paid", "merged", "opening", "closing", "idle_topic") else "normal"
+    events = focus.get("events") if isinstance(focus.get("events"), list) else []
+    if kind == "idle_topic":
+        theme = str(config.get("themeTitle") or "当前直播节目")[:300]
+        mainline = str(config.get("mainline") or "")[:800]
+        queue = str(config.get("queue") or "")[:500]
+        direction = str(focus.get("direction") or "").strip()[:300]
+        return (
+            "【冷场自启话题】直播间已经安静了一会儿，没有新弹幕/语音，也没有人正在说话。\n"
+            f"当前主题：{theme}\n当前主线/节目状态：{mainline}\n排队/阶段：{queue}\n"
+            f"建议方向：{direction or '结合当前主题自然联想一个观众容易接的话题，或分享一个和主题相关的小观察'}\n"
+            "请像真人主播一样自然开口，用 1–2 句开启或延续一个和当前主题相关的话题：可以分享一个小观点/小故事，再抛一个具体、容易接的问题；\n"
+            "不要用“欢迎来到直播间”式开场；不要假装刚收到弹幕、不要感谢留言或回应某个观众；不要说“没人看/冷场”破坏气氛；不要重复最近已经说过的内容；不要做新承诺；不要点歌。\n"
+            "只回应这个冷场自启话题。"
+        )
+    if kind == "closing":
+        theme = str(config.get("themeTitle") or "当前直播节目")[:300]
+        mainline = str(config.get("mainline") or "")[:800]
+        farewell = str(config.get("farewell") or "")[:800]
+        return (
+            "【下播收尾】今天这场直播要结束了，当前没有新的弹幕需要回应。\n"
+            "请用自然口语说 1–2 句结束语：\n"
+            f"- 简短收束今天的节目主题/主线：{theme}；{mainline}\n"
+            f"- 自然感谢观众，明确表示今天就到这里、下次再见；可融入告别引导（不要逐字念）：{farewell}\n"
+            "- 不要再提问、不要邀请观众继续发弹幕、不要开新话题、不要做新的承诺；不要提及其他弹幕。\n"
+            "只回应这个收尾任务。"
+        )
+    if kind == "opening":
+        theme = str(config.get("themeTitle") or "当前直播节目")[:300]
+        mainline = str(config.get("mainline") or "")[:800]
+        queue = str(config.get("queue") or "")[:800]
+        opening = str(config.get("opening") or "")[:800]
+        persona = str(config.get("personality") or "")[:500]
+        return (
+            "【开场】直播刚刚开始，当前还没有任何弹幕。\n"
+            "请用自然口语说 1–3 句开场白，让刚进直播间的观众知道：\n"
+            f"- 当前人格/身份（优先，节目名以这里为准）：{persona}\n"
+            f"- 今天的节目主题：{theme}\n"
+            f"- 目前正在做的事情/主线：{mainline}\n"
+            f"- 排队或节目状态（如果有助于理解）：{queue}\n"
+            f"- 可自然融入开场引导（不要逐字念）：{opening}\n"
+            "- 重要：如果开场引导里出现旧节目名，或与当前人格/主题冲突，**以当前人格设定与主题为准，不要使用旧节目名**；开场引导仅作话题参考。\n"
+            "- 邀请观众发弹幕参与；不要虚构不存在的规则、奖励、画面或安排；不要提任何管理员/后台/参考图/系统等内部词；不要报幕腔。\n"
+            "只回应这个开场任务；不要提及其他弹幕。"
+        )
+    lines = []
+    label = {
+        "voice": "本地主人语音（最高优先级，优先于付费与普通弹幕）",
+        "paid": "付费醒目留言（高优先级；不要在台词里提金额）",
+        "merged": "相似/重复弹幕合并焦点（整体回应）",
+        "normal": "普通弹幕",
+    }[kind]
+    for e in events[:12]:
+        if not isinstance(e, dict):
+            continue
+        speaker = str(e.get("speaker", "观众"))[:80]
+        text = str(e.get("text", ""))[:2000]
+        prefix = "主人说" if kind == "voice" else speaker
+        lines.append(f"- {prefix}：{text}")
+    joined = "\n".join(lines) if lines else "- （无有效内容）"
+    song_note = ""
+    text_blob = " ".join(str(e.get("text", "")) for e in events if isinstance(e, dict))
+    if focus.get("song_requested") or re.search(r"唱.*歌|点歌|唱歌", text_blob):
+        song_note = "\n（注意：这是点歌请求，但曲库能力关闭 song_available=false；不要承诺已安排或马上播放。）"
+    # 注意：内部排序理由（可能含付费金额）不进入模型上下文，只给必要的焦点本身
+    trans_note = ""
+    tt = focus.get("theme_transition") if isinstance(focus.get("theme_transition"), dict) else None
+    if tt and tt.get("to"):
+        frm = str(tt.get("from") or "上一主题")[:200]
+        to = str(tt.get("to"))[:200]
+        dur = tt.get("duration")
+        trans_note = (
+            f"\n【本轮主题切换】上一主题：{frm}；新主题：{to}；过渡约 {dur} 秒。"
+            "请先用半句到一句自然收束上一话题（如果正在处理付费委托，不要突然切断未完成承诺），"
+            "再明确引入新主题，然后继续回应本焦点；语气按系统提示中的主题过渡指令，不要生硬报幕。"
+        )
+    return f"【当前焦点：{label}】\n{joined}{song_note}{trans_note}\n\n只回应这个焦点；不要提及其它弹幕。"
+
+
+def _extract_strict_reply(data) -> tuple[dict | None, str | None]:
+    """严格校验模型输出：必须 JSON 对象、字段类型正确、动作/情绪白名单、song 为布尔值。"""
+    if not isinstance(data, dict):
+        return None, "no_json_object"
+    try:
+        content = data["choices"][0]["message"]["content"]
+    except Exception:
+        return None, "missing_choices_content"
+    if not isinstance(content, str):
+        return None, "content_not_string"
+    cleaned = re.sub(r"^```(?:json)?\s*", "", content.strip())
+    cleaned = re.sub(r"\s*```$", "", cleaned)
+    try:
+        obj = json.loads(cleaned)
+    except Exception as e:  # noqa: BLE001
+        return None, f"json_parse_error: {type(e).__name__}"
+    if not isinstance(obj, dict):
+        return None, "not_json_object"
+    say = obj.get("say")
+    if not isinstance(say, str) or not say.strip():
+        return None, "invalid_say"
+    action = obj.get("action", "none")
+    if action is None:
+        action = "none"
+    if not isinstance(action, str):
+        return None, "invalid_action_type"
+    action_sanitized = action not in ACTION_TEXT
+    if action_sanitized:
+        action = "none"
+    emotion = obj.get("emotion", "neutral")
+    if emotion is None:
+        emotion = "neutral"
+    if not isinstance(emotion, str):
+        return None, "invalid_emotion_type"
+    emotion_sanitized = emotion not in EMOTION_KEYS
+    if emotion_sanitized:
+        emotion = "neutral"
+    song = obj.get("song", False)
+    if not isinstance(song, bool):
+        return None, "invalid_song_type"
+    motion = obj.get("motion", "")
+    if motion is None:
+        motion = ""
+    if not isinstance(motion, str):
+        return None, "invalid_motion_type"
+    motion = motion.strip()[:120]
+    gesture = obj.get("gesture", "")
+    if gesture is None:
+        gesture = ""
+    if not isinstance(gesture, str):
+        gesture = ""
+    gesture = gesture.strip()[:64]
+    return {
+        "say": say.strip(), "action": action, "emotion": emotion, "song": song,
+        "motion": motion, "gesture": gesture,
+        "action_sanitized": action_sanitized, "emotion_sanitized": emotion_sanitized,
+    }, None
