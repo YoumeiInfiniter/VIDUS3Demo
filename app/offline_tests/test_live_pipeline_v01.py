@@ -10,6 +10,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -753,6 +754,39 @@ class B1Tests(EngineTestBase):
         self.assertTrue(again.get("idempotent"))
         self.assertEqual(sum(1 for f in vidu.frames if f["frame"].get("type") == 5), 1)
         self.assertEqual(len(vidu.get_live_calls), 1)
+
+    def test_B1_default_no_audience_activity_until_manual_stop(self):
+        now = 100.0
+        eng, vidu, _, _, _ = self.make(
+            clock_fn=lambda: now, max_session_seconds=None, heartbeat_timeout_seconds=None,
+        )
+        started = eng.start(request_id="no-duration-limit", client_id="page")
+        sid = started["session_id"]
+        self.assertEqual(eng.snapshot()["max_session_seconds"], 0)
+        self.assertEqual(eng.snapshot()["heartbeat_timeout_s"], 60)
+        # 30 分钟只有页面心跳，无弹幕、语音和待机动作。
+        for _ in range(360):
+            now += 5
+            self.assertTrue(eng.heartbeat(sid, "page")["lease_updated"])
+        self.assertFalse(wait_until(lambda: not eng.snapshot()["active"], 0.1))
+        self.assertEqual(vidu.get_live_calls, [])
+        self.assertTrue(eng.stop("manual", session_id=sid)["ended"])
+        self.assertEqual(sum(f["frame"].get("type") == 5 for f in vidu.frames), 1)
+
+    def test_B1_unlimited_still_stops_on_lost_heartbeat(self):
+        now = 100.0
+        with patch.dict(os.environ, {"VIDU_MAX_SESSION_SECONDS": "0"}):
+            eng, vidu, _, _, _ = self.make(
+                clock_fn=lambda: now, max_session_seconds=None, heartbeat_timeout_seconds=None,
+            )
+        self.assertEqual(eng.snapshot()["max_session_seconds"], 0)
+        started = eng.start(request_id="lost-heartbeat", client_id="page")
+        now += 60
+        self.assertFalse(wait_until(lambda: not eng.snapshot()["active"], 0.1))
+        now += 1
+        self.assertTrue(wait_until(lambda: eng.snapshot()["state"] == "ended"))
+        self.assertEqual(sum(f["frame"].get("type") == 5 for f in vidu.frames), 1)
+        self.assertEqual(vidu.get_live_calls[0][0], started["live_id"])
 
     def test_B1_watchdog_max_duration_fires_without_blocking_on_query(self):
         root = self.new_root()

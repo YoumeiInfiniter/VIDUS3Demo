@@ -2898,7 +2898,7 @@ async function sendHeartbeatOnce() {
     if (res.ok && !data.stale) {
       state.lastHeartbeatAt = Date.now();
       state.heartbeatFailures = 0;
-      if (data.max_session_seconds) state.viduMaxSeconds = data.max_session_seconds;
+      if (Number.isFinite(data.max_session_seconds)) state.viduMaxSeconds = data.max_session_seconds;
       if (data.active === false || data.state === 'pending' || data.state === 'stopping' || data.state === 'ended') {
         const st = data.status || data.state || 'unknown';
         addLog(`后台 Vidu 会话已结束/不可用（state=${data.state || '-'}, status=${st}）；统一清理本地真实状态。`);
@@ -3363,7 +3363,7 @@ function wire() {
     const c = readConfigFromUI();
     state.config = c;
     localStorage.setItem(storageKeys.config, JSON.stringify(c));
-    setConfigMsg('当前不限时：手动停止即可；已保存下播引导。', 'ok');
+    setConfigMsg('已保存下播引导。直播时长以数字人画面下方的提示为准。', 'ok');
     renderAll();
   };
   el('btnPrepareTheme').onclick = () => {

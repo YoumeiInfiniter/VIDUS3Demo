@@ -415,6 +415,7 @@ function includes(str, sub, msg) { if (!String(str).includes(sub)) throw new Err
 
 // 构造真实会话 mock 后端：可配置 start/session/heartbeat/turn/stop 返回
 function makeRealBackend(overrides = {}) {
+  const maxSeconds = overrides.maxSeconds ?? 0;
   const state = {
     sessionId: overrides.sessionId || 'sess-1',
     requestId: null,
@@ -442,12 +443,12 @@ function makeRealBackend(overrides = {}) {
           ok: true, status: 200, json: async () => ({
             ok: true, active: true, state: 'active', status: 'on_live', version: 'v0.1-demo-20261226',
             session_id: state.sessionId, live_id: state.liveId, request_id: state.requestId,
-            started_at: Date.now() / 1000, max_session_seconds: 90, generation: 0,
+            started_at: Date.now() / 1000, max_session_seconds: maxSeconds, generation: 0,
             managed_rtc: { provider: 'artc', channel_id: 'ch', user_id: 'u', token: 'rtc-token-should-not-leak' },
           }),
         };
       }
-      return { ok: true, status: 200, json: async () => ({ ok: true, active: false, state: 'ended', status: 'ended', verify_required: false, version: 'v0.1-demo-20261226' }) };
+      return { ok: true, status: 200, json: async () => ({ ok: true, active: false, state: 'ended', status: 'ended', max_session_seconds: maxSeconds, verify_required: false, version: 'v0.1-demo-20261226' }) };
     }
     if (url === '/api/vidu/start') {
       state.startCalls++;
@@ -459,7 +460,7 @@ function makeRealBackend(overrides = {}) {
       return { ok: true, status: 200, json: async () => ({
         ok: true, active: true, state: 'active', status: 'on_live', version: 'v0.1-demo-20261226',
         session_id: state.sessionId, live_id: state.liveId, request_id: body.request_id,
-        started_at: Date.now() / 1000, max_session_seconds: 90, generation: 0,
+        started_at: Date.now() / 1000, max_session_seconds: maxSeconds, generation: 0,
         managed_rtc: { provider: 'artc', channel_id: 'ch', user_id: 'u', token: 'rtc-token-should-not-leak' },
       }) };
     }
@@ -469,7 +470,7 @@ function makeRealBackend(overrides = {}) {
       return { ok: true, status: 200, json: async () => ({
         ok: true, active: true, state: 'active', status: 'on_live', verify_required: false,
         session_id: state.sessionId, lease_updated: body.session_id === state.sessionId,
-        stale: body.session_id !== state.sessionId, max_session_seconds: 90,
+        stale: body.session_id !== state.sessionId, max_session_seconds: maxSeconds,
       }) };
     }
     if (url === '/api/vidu/stop') {
@@ -674,6 +675,30 @@ test('PTT default off, cancellation variants do not upload/inject, stale ASR res
   await rp.flush(6);
   // fetch default voice resolves immediately; for transcribing pause test we already checked recording; okay
   assert(rp.errors.length === 0, 'no JS errors: ' + rp.errors.join('\n'));
+});
+
+test('quiet live page keeps heartbeating past 90 seconds until manual stop', async () => {
+  const backend = makeRealBackend();
+  const p = makePage({ fetch: backend.fetch });
+  await p.flush(12);
+  assert(p.getEl('viduInfo').textContent.includes('不限时，请手动停止'), 'show manual stop before connecting');
+  p.click('btnViduConnect');
+  await p.advance(0);
+  await p.flush(20);
+  p.fireVideoPlaying();
+  await p.advance(125000);
+  assert(p.state().realMode, 'quiet room stays connected');
+  assert(backend.state.heartbeatCalls >= 20, 'page heartbeats without viewer interactions');
+  eq(backend.state.turnCalls.length, 0, 'no turns needed');
+  eq(backend.state.stopCalls, 0, 'no automatic hangup');
+  assert(p.getEl('viduInfo').textContent.includes('不限时（手动停止）'), 'no countdown');
+  p.click('btnStop');
+  await p.flush(20);
+  eq(backend.state.stopCalls, 1, 'one manual stop');
+  assert(!p.state().realMode, 'session detached');
+  const limited = makePage({ fetch: makeRealBackend({ maxSeconds: 180 }).fetch });
+  await limited.flush(12);
+  assert(limited.getEl('viduInfo').textContent.includes('180 秒'), 'opt-in cap still visible');
 });
 
 test('real connect success, RTC audience only, bound turn, heartbeat, backend-ended cleanup, stop bound + beacon', async () => {

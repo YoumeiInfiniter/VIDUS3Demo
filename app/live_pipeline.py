@@ -83,7 +83,7 @@ def _env_float(name: str, default: float) -> float:
 
 
 # 0 = 不设自动时长上限（手动停止；心跳/首帧/暂停等安全保护仍在）；如需上限可显式传正数或设置环境变量
-MAX_SESSION_SECONDS = _env_float("VIDU_MAX_SESSION_SECONDS", 90.0)
+MAX_SESSION_SECONDS = _env_float("VIDU_MAX_SESSION_SECONDS", 0.0)
 HEARTBEAT_TIMEOUT_SECONDS = _env_float("VIDU_HEARTBEAT_TIMEOUT_SECONDS", 60.0)
 STOP_MARGIN_SECONDS = _env_float("VIDU_STOP_MARGIN_SECONDS", 2.0)
 STOP_CONFIRM_SECONDS = _env_float("VIDU_STOP_CONFIRM_SECONDS", 8.0)
