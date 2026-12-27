@@ -526,8 +526,8 @@ async function enterRealMode(page, options = {}) {
 const tests = [];
 function test(name, fn) { tests.push({ name, fn }); }
 
-// One real scheduling decision, three views. Scripted arrivals, no generated host lines.
-function replayAudienceViews() {
+// One real scheduling decision, four views. Scripted arrivals, no generated host lines.
+function replayAudienceViews(relay = false) {
   const p = makePage({});
   const s = p.state();
   const rows = [
@@ -538,6 +538,7 @@ function replayAudienceViews() {
     [9,'小陈','他现在在排队跟玲娜贝儿合影'], [10,'米粒','完了完了'],
     [11,'小陈','主播我要不要过去打个招呼啊？'], [17,'小陈','他对我比了个嘘的手势']
   ];
+  if (relay) rows[5] = [6,'阿杰','我是小陈的同事，他领导说去上海见大客户'];
   s.events = p.call('parseScenarioText', JSON.stringify(rows.map(([t,speaker,text]) => ({t,speaker,text}))));
   const steps = [];
   for (const now of [0,3,11]) {
@@ -547,19 +548,20 @@ function replayAudienceViews() {
     eq(f.events[0].t, now);
     const step = {now};
     const before = JSON.stringify(s.events);
-    for (const mode of ['focus','window','clues']) {
+    for (const mode of ['focus','window','clues','linked']) {
       p.getEl('roomMode').value = mode;
       f.room = p.call('roomSnapshot', f);
+      if (f.room.reasons) step[mode+'Reasons'] = f.room.reasons;
       step[mode] = {kind:f.kind, ...p.call('audiencePayload', f)};
       eq(JSON.stringify(s.events), before);
     }
-    step.reasons = f.room.reasons;
+    step.reasons = step.cluesReasons;
     steps.push(step);
   }
   return steps;
 }
 
-test('three views preserve the main question and isolate two earlier details', () => {
+test('four views preserve the main question and isolate two earlier details', () => {
   const steps = replayAudienceViews();
   const {focus,window,clues} = steps.at(-1);
   eq(JSON.stringify(focus.events), JSON.stringify(clues.events));
@@ -569,6 +571,51 @@ test('three views preserve the main question and isolate two earlier details', (
   eq(steps[0].clues.room.events.length, 0);
   assert(!JSON.stringify(steps).includes('嘘的手势'));
   assert(!JSON.stringify(clues).includes('reasons'));
+});
+
+test('D can attribute an explicit relay without changing the focus or admitting a future message', () => {
+  const {focus, clues, linked, linkedReasons} = replayAudienceViews(true).at(-1);
+  eq(JSON.stringify(focus.events), JSON.stringify(linked.events));
+  eq(clues.room.events.map(e=>e.id).join(','), '9');
+  eq(linked.room.events.map(e=>e.id).join(','), '6,9');
+  eq(linkedReasons[0], '明确点名');
+  assert(!JSON.stringify(linked).includes('Reasons'));
+});
+
+test('D keeps a linked place and its source together, rejecting a separate story', () => {
+  const p = makePage({}), s = p.state();
+  p.getEl('roomMode').value = 'linked';
+  s.clock = 20;
+  const f = {kind:'normal', events:[{id:9,t:20,speaker:'小秋',text:'那还赶得上吗？'}]};
+  const make = (id, speaker, text) => ({id, speaker, text, t:10+id, kind:'normal', status:'pending'});
+  s.events = [make(1,'小秋','在去南湖剧场的路上'), make(2,'阿凡','南湖剧场推迟开场了'),
+    make(3,'大树','我去另一家剧场看戏'), make(4,'甲','@小秋秋 南湖剧场见')];
+  const snap = () => p.call('roomSnapshot', f);
+  eq(snap().events.map(e=>e.id).join(','), '1,2');
+  includes(snap().reasons[1], '#1');
+  s.events[0].status = 'selected';
+  eq(snap().events.length, 0);
+  s.events[0].status = 'pending';
+  s.events.push(make(5,'小白','@小秋 带上票'));
+  eq(snap().events.map(e=>e.id).join(','), '1,5');
+  s.events[4].status = 'failed';
+  s.events[0].t = 5;
+  eq(snap().events.length, 0);
+  for (const kind of ['voice','opening','idle_topic','closing']) eq(p.call('roomSnapshot',{...f,kind}),undefined);
+});
+
+test('D handles ordered corrections without merging unrelated viewers, topics or requests', () => {
+  const p = makePage({}), s = p.state();
+  p.getEl('roomMode').value = 'linked';
+  s.clock = 10;
+  const f = {kind:'normal', events:[{id:8,t:10,speaker:'北北',text:'那我去彩排还来得及吗？'}]};
+  s.events = ['彩排地点在广场','更正，彩排地点在礼堂','更正，比分是三比二','@北北东 彩排提前','我的彩排取消了','彩排要带什么？']
+    .map((text,i)=>({id:i+1,t:9,speaker:i<3?'北北':'其他人',text,kind:'normal',status:'pending'}));
+  eq(p.call('roomSnapshot', f).events.map(e=>e.id).join(','),'2');
+  f.events[0].text = '更正，彩排地点在操场，怎么过去？';
+  eq(p.call('roomSnapshot', f).events.length,0);
+  p.call('resetSimulation');
+  eq(p.call('roomSnapshot', f).events.length,0);
 });
 
 test('clues retain a correction and another viewer’s suggestion, skipping stale or redundant evidence', () => {
@@ -617,11 +664,11 @@ test('clues may abstain on a topic switch or anonymous nickname; corrections res
   eq(choose(make(65,'甜豆','那我还能进场吗？')),'1');
 });
 
-test('curated references reach the turn request but retain their place in line', async () => {
+for (const mode of ['clues','linked']) test(mode + ' references reach the turn request but retain their place in line', async () => {
   const backend = makeRealBackend();
   const p = makePage({fetch: backend.fetch});
   await enterRealMode(p);
-  p.getEl('roomMode').value = 'clues';
+  p.getEl('roomMode').value = mode;
   const s = p.state();
   s.events = [
     {id:1, kind:'normal', speaker:'路人', text:'@小林 <b>试试另一个出口</b>', t:0, status:'pending'},
@@ -629,7 +676,8 @@ test('curated references reach the turn request but retain their place in line',
   ];
   await p.call('generateRealReply', p.call('selectFocus'));
   const sent = backend.state.turnCalls.at(-1).focus;
-  eq(sent.room.mode, 'clues');
+  eq(sent.room.mode, mode);
+  assert(!('reasons' in sent.room));
   eq(sent.room.events[0].id, 1);
   eq(sent.events.length, 1);
   includes(p.getEl('focusCard').innerHTML, '&lt;b&gt;试试');
@@ -1722,7 +1770,7 @@ test('admin panel moved to topbar modal; open/close works', async () => {
 
 // ---------- 运行 ----------
 if (process.argv[2] === '--room-replay' && !process.env.CONSOLE_TEST_NO_RUN) {
-  console.log(JSON.stringify(replayAudienceViews(), null, 2));
+  console.log(JSON.stringify(replayAudienceViews(process.argv.includes('--relay')), null, 2));
 } else if (!process.env.CONSOLE_TEST_NO_RUN) {
 let failed = 0;
 process.on('unhandledRejection', (e) => { failed++; console.error('UNHANDLED REJECTION:', e); });

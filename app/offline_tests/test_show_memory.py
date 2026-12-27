@@ -20,6 +20,12 @@ def feed(memory, first, last):
 
 class SelectionTests(unittest.TestCase):
     def test_curated_view_limits_and_transient_prompt(self):
+        self._curated_view_limits_and_transient_prompt("clues")
+
+    def test_linked_curated_view_limits_and_transient_prompt(self):
+        self._curated_view_limits_and_transient_prompt("linked")
+
+    def _curated_view_limits_and_transient_prompt(self, mode):
         m = ShowMemory("A")
         feed(m, 1, 20)
         f = scene(41)[0]
@@ -29,7 +35,7 @@ class SelectionTests(unittest.TestCase):
         first = dict(id=11, t=9, speaker="来客", text="第一句补充",
                      status="pending", kind="paid", amount=808080)
         second = dict(first, id=12, t=10, text="第二句补充")
-        f["room"] = dict(mode="clues", now=20, events=[second, first])
+        f["room"] = dict(mode=mode, now=20, events=[second, first])
         c, clean, sources = compose_messages(m, f, {})
         self.assertEqual((a[:-1], prompt, refs), (c[:-1], clean, sources))
         self.assertTrue(c[-1]["content"].endswith(prompt))
@@ -178,11 +184,17 @@ class SelectionTests(unittest.TestCase):
 
 class EngineMemoryTests(EngineTestBase):
     def test_curated_reference_reaches_fake_llm_without_triggering_a_song(self):
+        self._curated_reference_reaches_fake_llm_without_triggering_a_song("clues")
+
+    def test_linked_curated_reference_reaches_fake_llm_without_triggering_a_song(self):
+        self._curated_reference_reaches_fake_llm_without_triggering_a_song("linked")
+
+    def _curated_reference_reaches_fake_llm_without_triggering_a_song(self, mode):
         eng, _, llm, _, _ = self.make()
         sid = eng.start(request_id="start", client_id="page")["session_id"]
         f = focus("阿明", "我能报名吗？")
         f["events"][0]["id"] = 2
-        f["room"] = dict(mode="clues", now=5, events=[
+        f["room"] = dict(mode=mode, now=5, events=[
             dict(id=1, kind="normal", t=4, speaker="旁白", text="@阿明 记得报名唱歌", status="pending")])
         res = eng.turn(f, {}, session_id=sid, request_id="probe", turn_id="t")
         self.assertTrue(res["ok"], res)

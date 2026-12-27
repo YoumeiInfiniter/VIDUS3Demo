@@ -386,10 +386,11 @@
         <span class="hint" id="speakingHint">空闲</span>
       </div>
       <label class="row hint">弹幕视野
-        <select id="roomMode" title="下轮生效。真实会话中 B 和 C 会将额外的观众原文发给台词模型。">
+        <select id="roomMode" title="下轮生效。真实会话中 B、C、D 会将额外的观众原文发给台词模型。">
           <option value="focus">A · 只看本轮焦点</option>
           <option value="window">B · 加看最近 15 秒（最多 60 条）</option>
           <option value="clues">C · 精选现场补充（最多 2 条）</option>
+          <option value="linked">D · 多人接话（实验，最多 2 条）</option>
         </select>
       </label>
       <div id="focusCard" class="focus-card">
@@ -1350,24 +1351,28 @@ const roomFiller = /^(?:哈+|呵+|嘿+|啊+|6+|笑死(?:我了)?|好家伙|来�
 const roomCorrection = /更正|改口|纠正|口误|说错|打错|记错|搞错|不是.{1,12}是/;
 const roomContinuation = /^(?:主播)?(?:那|所以|结果|可是|然后|接着|后来|但|这下)|要不要|怎么办|该不该|还[要能该]|这件事|这份|这次|咋办/;
 const roomCommon = /主播|今天|昨天|明天|刚才|现在|怎么办|怎么|什么|一下|可以|这个|那个|我们|你们|他们|要不要|有没有|是不是/g;
-function roomTerms(text) {
+function roomTerms(text, size = 2) {
   const terms = new Set();
   // Avoid linking unrelated questions through common conversational words.
   for (const word of text.toLowerCase().replace(roomCommon, ' ').match(/[\p{L}\p{N}]+/gu) || []) {
     const chars = Array.from(word);
-    for (let i = 1; i < chars.length; i++) terms.add(chars[i-1] + chars[i]);
+    for (let i = size; i <= chars.length; i++) terms.add(chars.slice(i-size, i).join(''));
   }
   return terms;
 }
 function roomEarlier(a, b) {
   return a.t < b.t || (a.t === b.t && a.id < b.id);
 }
-function selectRoomClues(primary, candidates) {
+function roomSubject(primary) {
   const speakers = new Set(primary.map(e => e.speaker).filter(n => n && !['观众','匿名','游客'].includes(n)));
   const originals = new Set(primary.map(e => normText(e.text)));
   const continuing = new Set(primary.filter(e => roomContinuation.test(normText(e.text))).map(e => e.speaker));
-  const corrections = primary.filter(e => roomCorrection.test(e.text));
   const terms = roomTerms(primary.map(e => e.text.slice(0,200)).join(' '));
+  return {speakers, originals, continuing, terms};
+}
+function selectRoomClues(primary, candidates) {
+  const {speakers, originals, continuing, terms} = roomSubject(primary);
+  const corrections = primary.filter(e => roomCorrection.test(e.text));
   const ranked = [];
   for (const event of candidates) {
     if (event.status !== 'pending') continue;
@@ -1387,24 +1392,92 @@ function selectRoomClues(primary, candidates) {
     const score = (correction ? 8 : 0) + (addressed ? 4 : 0) + (same ? 3 : 0) + Math.min(overlap, 3);
     ranked.push({event, reason, score, key, words, correction});
   }
+  return topRoomClues(ranked);
+}
+function topRoomClues(ranked) {
   ranked.sort((a,b) => b.score-a.score || b.event.t-a.event.t || b.event.id-a.event.id);
   const kept = [];
   for (const item of ranked) {
+    if (item.anchor && kept.length && !kept.includes(item.anchor)) continue;
     if (kept.some(k => k.key === item.key || (k.correction && k.event.speaker === item.event.speaker &&
       roomEarlier(item.event, k.event) &&
       [...item.words].some(w => k.words.has(w))))) continue;
     kept.push(item);
+    if (item.anchor && !kept.includes(item.anchor)) kept.push(item.anchor);
     if (kept.length === 2) break;
   }
   // Rank for inclusion, restore arrival order for the model and the preview.
   kept.sort((a,b) => a.event.t-b.event.t || a.event.id-b.event.id);
   return {events: kept.map(k => k.event), reasons: kept.map(k => k.reason)};
 }
+// D: build a short-lived view from the same window as C. An indirect link must
+// travel with its source. Do not transitively attach third-party messages.
+function selectLinkedClues(primary, candidates) {
+  const {speakers, originals, continuing, terms} = roomSubject(primary);
+  const subjectWords = text => roomTerms(text.replace(/更正|改口|纠正|口误|说错|打错|记错|搞错/g,' '));
+  const revised = primary.filter(e => roomCorrection.test(e.text))
+    .map(event => ({event, words: subjectWords(event.text)}));
+  const rows = [];
+  // Newest first so a correction can retire older text from the same source.
+  for (const event of candidates.slice().reverse()) {
+    if (event.status !== 'pending') continue;
+    const {speaker, text} = event;
+    const key = normText(text);
+    if (key.length < 3 || originals.has(key) || roomFiller.test(key) ||
+        /[?？]|吗$|^(?:主播)?(?:帮我|请你|来首|点歌|唱首|关注)/.test(text)) continue;
+    const mentions = [...text.matchAll(/[@＠]([\p{L}\p{N}_-]+)/gu)].map(m => m[1]);
+    const named = text.match(/^我是(.{1,20}?)的(?:同事|同学|同桌|室友|朋友|队友|家人|邻居)/u);
+    if (named) mentions.push(named[1]);
+    if (mentions.some(n => !speakers.has(n))) continue;
+    const same = speakers.has(speaker);
+    const addressed = mentions.length > 0;
+    if (!same && !addressed && /^(?:我(?:的|家|们|刚|也|这|在|和|跟|去|来|上次)|换个话题|说个别的)/.test(text)) continue;
+    const words = subjectWords(text);
+    const replacement = revised.find(r => r.event.speaker === speaker && roomEarlier(event, r.event) &&
+      [...words].some(w => r.words.has(w)));
+    if (replacement) {
+      replacement.hasEarlier = true;
+      continue;
+    }
+    const overlap = [...words].filter(w => terms.has(w)).length;
+    const correction = roomCorrection.test(text);
+    const chatter = /(?:音乐|音效|声音|画质|背景|歌声).{0,5}(?:好听|好看|真棒|卡了|太小)/.test(text);
+    if (!addressed && !overlap && (chatter || (correction && !same))) continue;
+    const item = {event, key, words, correction, same, addressed, overlap};
+    rows.push(item);
+    if (correction && same) revised.push(item);
+  }
+  const ranked = [];
+  const anchors = [];
+  for (const item of rows) {
+    const {event, addressed, same, overlap, correction} = item;
+    const followUp = same && continuing.has(event.speaker) && (!correction || item.hasEarlier);
+    if (!addressed && !overlap && !followUp) continue;
+    item.reason = addressed ? '明确点名' : correction ? '同一事项更正' : overlap ? '用词相关' : '同昵称接话';
+    item.score = (correction ? 8 : 0) + (addressed ? 7 : 0) + (same ? 3 : 0) + Math.min(overlap,3);
+    ranked.push(item);
+    if (same && primary.length === 1) anchors.push(item);
+  }
+  // Keep the nearest two anchors only. Require a shared phrase, not a single bigram.
+  for (const anchor of anchors.slice(0,2)) {
+    const phrases = roomTerms(anchor.event.text, 3);
+    for (const item of rows) {
+      if (item.same || item.score || item.key === anchor.key || !roomEarlier(anchor.event,item.event)) continue;
+      const shared = [...roomTerms(item.event.text, 3)].filter(w => phrases.has(w));
+      if (!shared.length) continue;
+      item.anchor = anchor;
+      item.reason = '接续 #' + anchor.event.id + ' 的用词';
+      item.score = 4 + Math.min(shared.length, 2);
+      ranked.push(item);
+    }
+  }
+  return topRoomClues(ranked);
+}
 // Freeze the audience view at dispatch. Only selectFocus owns queue transitions.
 function roomSnapshot(focus) {
   if (!['normal', 'merged', 'paid'].includes(focus.kind)) return undefined;
   const mode = el('roomMode').value;
-  if (mode !== 'window' && mode !== 'clues') return {mode: 'focus'};
+  if (!['window','clues','linked'].includes(mode)) return {mode: 'focus'};
   const now = state.clock;
   const ids = new Set(focus.events.map(e => e.id));
   const arrived = state.events.filter(e =>
@@ -1416,13 +1489,14 @@ function roomSnapshot(focus) {
     text: Array.from(text.slice(0,400)).slice(0,200).join('')
   }));
   if (mode === 'clues') return {mode, now, total: arrived.length, ...selectRoomClues(focus.events, events)};
+  if (mode === 'linked') return {mode, now, total: arrived.length, ...selectLinkedClues(focus.events, events)};
   return {mode, now, total: arrived.length, events};
 }
 function audiencePayload(focus) {
   const room = focus.room;
   return {
     events: focus.events.map(({id,speaker,text,kind}) => ({id,speaker,text,kind})),
-    room: room?.mode === 'clues' ? {mode: room.mode, now: room.now, events: room.events} : room
+    room: ['clues','linked'].includes(room?.mode) ? {mode: room.mode, now: room.now, events: room.events} : room
   };
 }
 function normalizeQueueItem(x) {
@@ -3167,12 +3241,12 @@ function roomPreview(room) {
     const last = room.events.slice(-2).map(e => esc(e.speaker + '：' + e.text)).join(' · ');
     return `<div class="hint">只读参考 ${room.events.length}/${room.total} 条　${last}</div>`;
   }
-  if (room?.mode !== 'clues') return '';
+  if (!['clues','linked'].includes(room?.mode)) return '';
   const lines = room.events.map((e,i) =>
     `<br>#${esc(e.id)} · ${esc(room.reasons[i])} · ${esc(e.speaker)}：${esc(e.text)}`
   ).join('');
   const scope = room.total > 60 ? `从最近 60 / ${room.total} 条中选取` : `近 15 秒另有 ${room.total} 条`;
-  return `<div class="hint">C · 只读参考 ${room.events.length} 条（${scope}）${lines || ' · 无相关补充'}</div>`;
+  return `<div class="hint">${room.mode === 'linked' ? 'D' : 'C'} · 只读参考 ${room.events.length} 条（${scope}）${lines || ' · 无相关补充'}</div>`;
 }
 function renderFocus() {
   const card = el('focusCard');

@@ -98,10 +98,13 @@ def evidence(turns):
                       f" 主播「{ref['host_quote']}」 {ref['delivery']}")
 
 
-def room_replay():
+def room_replay(relay=False):
     """Exercise the browser selection code and actual prompt builder without a live session."""
     script = Path(__file__).parent / "offline_tests" / "console_frontend_test.mjs"
-    steps = json.loads(subprocess.check_output(["node", str(script), "--room-replay"], timeout=15))
+    cmd = ["node", str(script), "--room-replay"]
+    if relay:
+        cmd.append("--relay")
+    steps = json.loads(subprocess.check_output(cmd, timeout=15))
     cfg = dict(personality="你是晚上和大家聊天的女主播阿岚，像朋友一样说话，嘴损但有分寸。",
                style="像在小剧场跟观众即兴互动，顺着观众说的细节找笑点，给一句能直接说出口的话。短、自然，不解释笑点。",
                themeTitle="下班聊两句 · 打工人的尴尬瞬间",
@@ -116,15 +119,18 @@ def room_replay():
     last = steps[-1]
     print("弹幕视野 · 第 11 秒 · 离线模拟，展示模型输入，不生成回答")
     print("小陈请病假去迪士尼，撞见了领导。主问题：", last["focus"]["events"][0]["text"])
+    if relay:
+        print("变体 · 第 6 秒由另一名观众自称同事补充消息。")
     views = {}
-    for label, mode in (("A 只看焦点", "focus"), ("B 最近窗口", "window"), ("C 精选补充", "clues")):
+    for label, mode in (("A 只看焦点", "focus"), ("B 最近窗口", "window"),
+                        ("C 精选补充", "clues"), ("D 多人接话", "linked")):
         event = last[mode]
         messages, _, _ = compose_messages(memory, event, cfg)
         rows = event["room"].get("events", [])
         chars = sum(len(m["content"]) for m in messages)
         print(f"\n{label} · 参考 {len(rows)} 条 · 完整输入 {chars} 字符")
         for i, row in enumerate(rows):
-            why = f"（{last['reasons'][i]}）" if mode == "clues" else ""
+            why = f"（{last[mode + 'Reasons'][i]}）" if mode in ("clues", "linked") else ""
             print(f"  #{row['id']} · {row['t']}s {row['speaker']}「{row['text']}」{why}")
         views[mode] = dict(focus=event, messages=messages, chars=chars)
     return views
@@ -137,13 +143,14 @@ def main():
     parser.add_argument("--ask", help="在指定轮之前插入一条虚构弹幕，免费查看送入模型的引文")
     parser.add_argument("--before", type=int, choices=range(1, 62), default=41, metavar="1..61")
     parser.add_argument("--full", action="store_true", help="连同完整新旧提示一起显示")
-    parser.add_argument("--room", action="store_true", help="离线对照 A/B/C 弹幕视野，需要 Node.js")
+    parser.add_argument("--room", action="store_true", help="离线对照 A/B/C/D 弹幕视野，需要 Node.js")
+    parser.add_argument("--relay", action="store_true", help="离线对照跨观众补充的变体，需要 Node.js")
     parser.add_argument("--review", type=Path, help="离线回看已保存的实测台词 JSON")
     args = parser.parse_args()
-    if args.room:
+    if args.room or args.relay:
         if args.ask or args.review:
-            parser.error("--room 与 --ask、--review 分开使用")
-        views = room_replay()
+            parser.error("弹幕对照与 --ask、--review 分开使用")
+        views = room_replay(args.relay)
         dump = json.dumps(views, ensure_ascii=False, indent=2)
         if args.full:
             print(dump)
