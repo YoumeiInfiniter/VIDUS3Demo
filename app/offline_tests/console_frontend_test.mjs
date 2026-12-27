@@ -618,6 +618,60 @@ test('D handles ordered corrections without merging unrelated viewers, topics or
   eq(p.call('roomSnapshot', f).events.length,0);
 });
 
+test('D timeline selects ordinary audience replies between turns and isolates a theme switch', async () => {
+  const scenario = [
+    [0,'小竹','主播周末去哪玩？'],[0.6,'木木','我在去南湖剧场的路上'],
+    [1,'同城','南湖剧场通知推迟开场'],[2.7,'木木','那我还赶得上吗？'],
+    [4,'小可','@木木 记得带门票'],[5,'木木','夜宵投几号啊？'],
+    [7,'小可','@木木 二号火锅'],[8,'木木','主播能再说下规则吗？']
+  ].map(([t,speaker,text])=>({t,speaker,text,kind:'normal'}));
+  const p = makePage({search:'?mode=timeline',scenario});
+  await p.flush(10);
+  const s = p.state();
+  p.getEl('roomMode').value = 'linked';
+  p.click('btnStart');
+  await p.advance(3700);
+  eq(s.focus.events[0].id,4);
+  eq(s.focus.room.events.map(e=>e.id).join(','),'2,3');
+  assert(s.events[1].arrivedDuringSpeech);
+  p.getEl('roleLocked').checked = true;
+  p.getEl('newThemeTitle').value = '吃夜宵';
+  p.getEl('newThemeMainline').value = '看观众投票';
+  p.click('btnPrepareTheme');
+  await p.advance(3300);
+  eq(s.config.themeTitle, '吃夜宵');
+  eq(s.focus.events[0].id,6);
+  eq(s.focus.room.events.length,0);
+  includes(p.getEl('focusCard').innerHTML,'转场保护');
+  eq(s.events[4].status,'pending');
+  await p.advance(3700);
+  eq(s.focus.room.events.map(e=>e.id).join(','),'7');
+  eq(p.call('roomSnapshot',{kind:'normal',events:[s.events[1]]}).events.length,0);
+  p.call('resetSimulation');
+  eq(s.roomThemeCut,null);
+});
+
+test('real dispatch uses the same D theme boundary without posting local reasons', async () => {
+  const backend = makeRealBackend();
+  const p = makePage({fetch:backend.fetch});
+  await enterRealMode(p);
+  const s = p.state();
+  p.getEl('roomMode').value = 'linked';
+  s.clock = 8;
+  s.pendingTheme = {title:'夜宵',mainline:'投票',duration:5};
+  s.events = [
+    {id:1,t:6,speaker:'路人',text:'@小七 座位在前排',kind:'normal',status:'pending'},
+    {id:2,t:7,speaker:'小七',text:'那我投什么？',kind:'normal',status:'pending'}
+  ];
+  await p.call('generateRealReply',p.call('selectFocus'));
+  const sent = backend.state.turnCalls.at(-1).focus;
+  eq(sent.theme_transition.to,'夜宵');
+  eq(sent.room.mode,'linked');
+  eq(sent.room.events.length,0);
+  assert(!('blocked' in sent.room) && !('reasons' in sent.room));
+  eq(s.events[0].status,'pending');
+});
+
 test('clues retain a correction and another viewer’s suggestion, skipping stale or redundant evidence', () => {
   const p = makePage({});
   const s = p.state();

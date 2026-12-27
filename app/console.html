@@ -776,7 +776,7 @@ const state = {
   viduMaxSeconds: 0, existingViduActive: false, pauseStartedAt: 0,
   asrEnabled: false, verifyRequired: false, rtcStage: 'idle',
   realError: null, failedFocus: null, failedTasks: [], playedKeys: {},
-  config: JSON.parse(JSON.stringify(DEFAULT_CONFIG)), pendingTheme: null,
+  config: JSON.parse(JSON.stringify(DEFAULT_CONFIG)), pendingTheme: null, roomThemeCut: null,
   wrapWarned: false, openingDone: false, autoOpening: true, turn: 0, configLog: [],
   gracefulEnd: null, endingCompleted: false,
   clientId: makeClientId(), serverVersion: '', backendState: 'idle',
@@ -1176,6 +1176,7 @@ function resetSimulation(keepConfig = true, opts = {}) {
     clearFirstFrameTimer();
     if (state.viduStopping) state.viduStopping = false;
   }
+  state.roomThemeCut = null;
   state.mode = 'idle'; state.clock = 0; state.lastTick = null; state.speaking = null; state.focus = null;
   state.openingDone = false;
   state.gracefulEnd = null; state.endingCompleted = false;
@@ -1271,6 +1272,7 @@ function startSpeaking(focus, reply, reason) {
   let text = reply;
   if (state.pendingTheme) {
     const p = state.pendingTheme;
+    state.roomThemeCut = state.clock;
     state.pendingTheme = null;
     try { localStorage.removeItem(storageKeys.pendingTheme); } catch (e) {}
     state.config.themeTitle = p.title;
@@ -1489,7 +1491,14 @@ function roomSnapshot(focus) {
     text: Array.from(text.slice(0,400)).slice(0,200).join('')
   }));
   if (mode === 'clues') return {mode, now, total: arrived.length, ...selectRoomClues(focus.events, events)};
-  if (mode === 'linked') return {mode, now, total: arrived.length, ...selectLinkedClues(focus.events, events)};
+  if (mode === 'linked') {
+    // Preview applies the transition after this snapshot; real dispatch applies it before.
+    // A queued old focus must not borrow new-topic context either.
+    const cut = state.pendingTheme ? now : state.roomThemeCut;
+    const blocked = cut != null && (now === cut || focus.events.some(e => e.t <= cut));
+    const current = cut == null ? events : events.filter(e => e.t > cut);
+    return {mode, now, total: arrived.length, blocked, ...selectLinkedClues(focus.events, blocked ? [] : current)};
+  }
   return {mode, now, total: arrived.length, events};
 }
 function audiencePayload(focus) {
@@ -2288,6 +2297,7 @@ function applyPendingThemeIfAny() {
   if (!state.pendingTheme) return null;
   const p = state.pendingTheme;
   const from = state.config.themeTitle || '';
+  state.roomThemeCut = state.clock;
   state.pendingTheme = null;
   try { localStorage.removeItem(storageKeys.pendingTheme); } catch (e) {}
   state.config.themeTitle = p.title;
@@ -3245,6 +3255,7 @@ function roomPreview(room) {
   const lines = room.events.map((e,i) =>
     `<br>#${esc(e.id)} · ${esc(room.reasons[i])} · ${esc(e.speaker)}：${esc(e.text)}`
   ).join('');
+  if (room.blocked) return '<div class="hint">D · 转场保护，本轮仅看主问题，不附带现场补充</div>';
   const scope = room.total > 60 ? `从最近 60 / ${room.total} 条中选取` : `近 15 秒另有 ${room.total} 条`;
   return `<div class="hint">${room.mode === 'linked' ? 'D' : 'C'} · 只读参考 ${room.events.length} 条（${scope}）${lines || ' · 无相关补充'}</div>`;
 }
