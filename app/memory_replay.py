@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import subprocess
 from math import ceil
 from pathlib import Path
 from time import perf_counter_ns
@@ -97,6 +98,38 @@ def evidence(turns):
                       f" 主播「{ref['host_quote']}」 {ref['delivery']}")
 
 
+def room_replay():
+    """Exercise the browser selection code and actual prompt builder without a live session."""
+    script = Path(__file__).parent / "offline_tests" / "console_frontend_test.mjs"
+    steps = json.loads(subprocess.check_output(["node", str(script), "--room-replay"], timeout=15))
+    cfg = dict(personality="你是晚上和大家聊天的女主播阿岚，像朋友一样说话，嘴损但有分寸。",
+               style="像在小剧场跟观众即兴互动，顺着观众说的细节找笑点，给一句能直接说出口的话。短、自然，不解释笑点。",
+               themeTitle="下班聊两句 · 打工人的尴尬瞬间",
+               mainline="听观众分享摸鱼差点被发现的经历，接住当事人的问题，让直播间也能跟着乐。",
+               queue="观众正在分享亲身经历。", redLines="不编造观众的经历，不羞辱当事人，不主动报金额。")
+    memory = ShowMemory("fiction-park")
+    previous = ["小陈，今天工作日，人多不多？", "啊？请病假去迪士尼，偏偏遇到了自己领导？那你俩对上眼没有？"]
+    for i, host in enumerate(previous):
+        event = steps[i]["focus"]
+        _, prompt, _ = compose_messages(memory, event, cfg)
+        memory.finish(i+1, event, cfg, "sent", host, prompt=prompt)
+    last = steps[-1]
+    print("弹幕视野 · 第 11 秒 · 离线模拟，展示模型输入，不生成回答")
+    print("小陈请病假去迪士尼，撞见了领导。主问题：", last["focus"]["events"][0]["text"])
+    views = {}
+    for label, mode in (("A 只看焦点", "focus"), ("B 最近窗口", "window"), ("C 精选补充", "clues")):
+        event = last[mode]
+        messages, _, _ = compose_messages(memory, event, cfg)
+        rows = event["room"].get("events", [])
+        chars = sum(len(m["content"]) for m in messages)
+        print(f"\n{label} · 参考 {len(rows)} 条 · 完整输入 {chars} 字符")
+        for i, row in enumerate(rows):
+            why = f"（{last['reasons'][i]}）" if mode == "clues" else ""
+            print(f"  #{row['id']} · {row['t']}s {row['speaker']}「{row['text']}」{why}")
+        views[mode] = dict(focus=event, messages=messages, chars=chars)
+    return views
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", type=Path, help="写入完整回放 JSON，包含每轮模型输入")
@@ -104,8 +137,19 @@ def main():
     parser.add_argument("--ask", help="在指定轮之前插入一条虚构弹幕，免费查看送入模型的引文")
     parser.add_argument("--before", type=int, choices=range(1, 62), default=41, metavar="1..61")
     parser.add_argument("--full", action="store_true", help="连同完整新旧提示一起显示")
+    parser.add_argument("--room", action="store_true", help="离线对照 A/B/C 弹幕视野，需要 Node.js")
     parser.add_argument("--review", type=Path, help="离线回看已保存的实测台词 JSON")
     args = parser.parse_args()
+    if args.room:
+        if args.ask or args.review:
+            parser.error("--room 与 --ask、--review 分开使用")
+        views = room_replay()
+        dump = json.dumps(views, ensure_ascii=False, indent=2)
+        if args.full:
+            print(dump)
+        if args.out:
+            args.out.write_text(dump, encoding="utf-8")
+        return
     print("离线回放 · 30 分钟虚拟节目 · 固定台词仅作输入，不调用模型或音视频")
     memory, turns = replay(count=args.before-1 if args.ask else 60)
     data = dict(archive=memory.export(), turns=turns)

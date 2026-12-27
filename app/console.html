@@ -386,9 +386,10 @@
         <span class="hint" id="speakingHint">空闲</span>
       </div>
       <label class="row hint">弹幕视野
-        <select id="roomMode" title="下轮生效。B 会把更多观众原文发给台词模型，可能增加用量。">
+        <select id="roomMode" title="下轮生效。真实会话中 B 和 C 会将额外的观众原文发给台词模型。">
           <option value="focus">A · 只看本轮焦点</option>
           <option value="window">B · 加看最近 15 秒（最多 60 条）</option>
+          <option value="clues">C · 精选现场补充（最多 2 条）</option>
         </select>
       </label>
       <div id="focusCard" class="focus-card">
@@ -1344,10 +1345,66 @@ function selectFocus() {
   });
   return { kind, reason, events: chosen };
 }
+// Local evidence only. Choose from B's candidates without consuming anyone's turn.
+const roomFiller = /^(?:哈+|呵+|嘿+|啊+|6+|笑死(?:我了)?|好家伙|来了|打卡|刚进来|前排|路过|完了)+$/u;
+const roomCorrection = /更正|改口|纠正|口误|说错|打错|记错|搞错|不是.{1,12}是/;
+const roomContinuation = /^(?:主播)?(?:那|所以|结果|可是|然后|接着|后来|但|这下)|要不要|怎么办|该不该|还[要能该]|这件事|这份|这次|咋办/;
+const roomCommon = /主播|今天|昨天|明天|刚才|现在|怎么办|怎么|什么|一下|可以|这个|那个|我们|你们|他们|要不要|有没有|是不是/g;
+function roomTerms(text) {
+  const terms = new Set();
+  // Avoid linking unrelated questions through common conversational words.
+  for (const word of text.toLowerCase().replace(roomCommon, ' ').match(/[\p{L}\p{N}]+/gu) || []) {
+    const chars = Array.from(word);
+    for (let i = 1; i < chars.length; i++) terms.add(chars[i-1] + chars[i]);
+  }
+  return terms;
+}
+function roomEarlier(a, b) {
+  return a.t < b.t || (a.t === b.t && a.id < b.id);
+}
+function selectRoomClues(primary, candidates) {
+  const speakers = new Set(primary.map(e => e.speaker).filter(n => n && !['观众','匿名','游客'].includes(n)));
+  const originals = new Set(primary.map(e => normText(e.text)));
+  const continuing = new Set(primary.filter(e => roomContinuation.test(normText(e.text))).map(e => e.speaker));
+  const corrections = primary.filter(e => roomCorrection.test(e.text));
+  const terms = roomTerms(primary.map(e => e.text.slice(0,200)).join(' '));
+  const ranked = [];
+  for (const event of candidates) {
+    if (event.status !== 'pending') continue;
+    const text = event.text;
+    const key = normText(text);
+    if (!key || originals.has(key) || roomFiller.test(key)) continue;
+    const same = speakers.has(event.speaker);
+    const words = roomTerms(text);
+    const overlap = [...words].filter(w => terms.has(w)).length;
+    const correction = roomCorrection.test(text);
+    const addressed = text.includes('@') && [...speakers].some(n => text.includes('@' + n));
+    if (same && overlap && corrections.some(e => e.speaker === event.speaker && roomEarlier(event, e))) continue;
+    // A nickname alone is weak evidence, especially after a topic change.
+    if (!overlap && !addressed && !(same && (continuing.has(event.speaker) || correction))) continue;
+    if (!correction && (key.length < 3 || /[?？]|吗$|^(?:主播)?(?:帮我|请你|来首|点歌|唱首|关注)/.test(text))) continue;
+    const reason = correction ? '更正线索' : addressed ? '提到主角' : overlap ? '用词相关' : '同昵称接话';
+    const score = (correction ? 8 : 0) + (addressed ? 4 : 0) + (same ? 3 : 0) + Math.min(overlap, 3);
+    ranked.push({event, reason, score, key, words, correction});
+  }
+  ranked.sort((a,b) => b.score-a.score || b.event.t-a.event.t || b.event.id-a.event.id);
+  const kept = [];
+  for (const item of ranked) {
+    if (kept.some(k => k.key === item.key || (k.correction && k.event.speaker === item.event.speaker &&
+      roomEarlier(item.event, k.event) &&
+      [...item.words].some(w => k.words.has(w))))) continue;
+    kept.push(item);
+    if (kept.length === 2) break;
+  }
+  // Rank for inclusion, restore arrival order for the model and the preview.
+  kept.sort((a,b) => a.event.t-b.event.t || a.event.id-b.event.id);
+  return {events: kept.map(k => k.event), reasons: kept.map(k => k.reason)};
+}
 // Freeze the audience view at dispatch. Only selectFocus owns queue transitions.
 function roomSnapshot(focus) {
   if (!['normal', 'merged', 'paid'].includes(focus.kind)) return undefined;
-  if (el('roomMode').value !== 'window') return {mode: 'focus'};
+  const mode = el('roomMode').value;
+  if (mode !== 'window' && mode !== 'clues') return {mode: 'focus'};
   const now = state.clock;
   const ids = new Set(focus.events.map(e => e.id));
   const arrived = state.events.filter(e =>
@@ -1355,15 +1412,17 @@ function roomSnapshot(focus) {
     ['pending', 'selected', 'failed'].includes(e.status) && e.t > now - 15 && e.t <= now
   ).sort((a, b) => a.t - b.t || a.id - b.id);
   const events = arrived.slice(-60).map(({id,t,kind,status,speaker,text}) => ({
-    id, t, kind, status, speaker: Array.from(speaker).slice(0,40).join(''),
-    text: Array.from(text).slice(0,200).join('')
+    id, t, kind, status, speaker: Array.from(speaker.slice(0,80)).slice(0,40).join(''),
+    text: Array.from(text.slice(0,400)).slice(0,200).join('')
   }));
-  return {mode: 'window', now, total: arrived.length, events};
+  if (mode === 'clues') return {mode, now, total: arrived.length, ...selectRoomClues(focus.events, events)};
+  return {mode, now, total: arrived.length, events};
 }
 function audiencePayload(focus) {
+  const room = focus.room;
   return {
     events: focus.events.map(({id,speaker,text,kind}) => ({id,speaker,text,kind})),
-    room: focus.room
+    room: room?.mode === 'clues' ? {mode: room.mode, now: room.now, events: room.events} : room
   };
 }
 function normalizeQueueItem(x) {
@@ -3103,6 +3162,18 @@ function focusSource(focus) {
     return e.speaker + tag + '：' + e.text;
   }).join('\n');
 }
+function roomPreview(room) {
+  if (room?.mode === 'window') {
+    const last = room.events.slice(-2).map(e => esc(e.speaker + '：' + e.text)).join(' · ');
+    return `<div class="hint">只读参考 ${room.events.length}/${room.total} 条　${last}</div>`;
+  }
+  if (room?.mode !== 'clues') return '';
+  const lines = room.events.map((e,i) =>
+    `<br>#${esc(e.id)} · ${esc(room.reasons[i])} · ${esc(e.speaker)}：${esc(e.text)}`
+  ).join('');
+  const scope = room.total > 60 ? `从最近 60 / ${room.total} 条中选取` : `近 15 秒另有 ${room.total} 条`;
+  return `<div class="hint">C · 只读参考 ${room.events.length} 条（${scope}）${lines || ' · 无相关补充'}</div>`;
+}
 function renderFocus() {
   const card = el('focusCard');
   card.title = (state.thinking || state.speaking) && state.focus ? state.focus.reason : '';
@@ -3114,10 +3185,7 @@ function renderFocus() {
     const message = state.thinking ? '正在生成台词和语音…' : state.speaking.reply;
     const status = state.thinking ? '生成中' : state.speaking.real ? '播放中'
       : `预演 · 剩余 ${Math.max(0, state.speaking.end - state.clock).toFixed(1)}s`;
-    const room = f?.room;
-    const context = room?.mode === 'window'
-      ? `<div class="hint">只读参考 ${room.events.length}/${room.total} 条　${room.events.slice(-2).map(e => esc(e.speaker + '：' + e.text)).join(' · ')}</div>`
-      : '';
+    const context = roomPreview(f?.room);
     card.innerHTML = `<div class="focus-label">第 ${state.turn + (state.thinking ? 1 : 0)} 轮 · ${status}</div>
       <div class="reply-source">${source}</div>
       ${context}

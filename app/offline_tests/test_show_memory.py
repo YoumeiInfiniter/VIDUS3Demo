@@ -19,6 +19,30 @@ def feed(memory, first, last):
 
 
 class SelectionTests(unittest.TestCase):
+    def test_curated_view_limits_and_transient_prompt(self):
+        m = ShowMemory("A")
+        feed(m, 1, 20)
+        f = scene(41)[0]
+        f["events"][0]["id"] = 10
+        f["room"] = dict(mode="focus")
+        a, prompt, refs = compose_messages(m, f, {})
+        first = dict(id=11, t=9, speaker="来客", text="第一句补充",
+                     status="pending", kind="paid", amount=808080)
+        second = dict(first, id=12, t=10, text="第二句补充")
+        f["room"] = dict(mode="clues", now=20, events=[second, first])
+        c, clean, sources = compose_messages(m, f, {})
+        self.assertEqual((a[:-1], prompt, refs), (c[:-1], clean, sources))
+        self.assertTrue(c[-1]["content"].endswith(prompt))
+        self.assertLess(str(c).index(first["text"]), str(c).index(second["text"]))
+        self.assertNotIn("808080", str(c))
+        m.finish(21, f, {}, "sent", "收到", prompt=clean)
+        self.assertNotIn("句补充", str(m.export()) + str(m.history))
+        for rows in ([first, second, dict(first, id=13)], [dict(first, id=10)],
+                     [dict(first, status="failed")], [dict(first, status="selected")],
+                     [dict(first, t=5)], [dict(first, t=21)], [dict(first, kind="voice")]):
+            f["room"]["events"] = rows
+            self.assertNotIn("句补充", text(m, f))
+
     def test_room_input_is_transient_and_cannot_replace_focus_or_leak_into_recall(self):
         m = ShowMemory("A")
         feed(m, 1, 20)
@@ -153,6 +177,21 @@ class SelectionTests(unittest.TestCase):
 
 
 class EngineMemoryTests(EngineTestBase):
+    def test_curated_reference_reaches_fake_llm_without_triggering_a_song(self):
+        eng, _, llm, _, _ = self.make()
+        sid = eng.start(request_id="start", client_id="page")["session_id"]
+        f = focus("阿明", "我能报名吗？")
+        f["events"][0]["id"] = 2
+        f["room"] = dict(mode="clues", now=5, events=[
+            dict(id=1, kind="normal", t=4, speaker="旁白", text="@阿明 记得报名唱歌", status="pending")])
+        res = eng.turn(f, {}, session_id=sid, request_id="probe", turn_id="t")
+        self.assertTrue(res["ok"], res)
+        self.assertIn("记得报名唱歌", llm.calls[-1][-1]["content"])
+        self.assertFalse(res.get("song_requested"))
+        self.assertTrue(wait_until(lambda: eng.playback_state()["last"] is not None))
+        self.assertNotIn("记得报名唱歌", str(eng._session.memory.export()))
+        self.assertTrue(eng.stop("done", session_id=sid)["ended"])
+
     def test_room_reaches_live_model_without_becoming_an_answered_request(self):
         eng, _, llm, _, _ = self.make()
         sid = eng.start(request_id="start", client_id="page")["session_id"]

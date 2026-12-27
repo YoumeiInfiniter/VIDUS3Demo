@@ -73,6 +73,19 @@ class DistributionTests(unittest.TestCase):
             opener.open(req, timeout=3)
         self.assertEqual(exc.exception.code, 403)
 
+    def test_saving_development_key_replaces_link_only(self):
+        original = self.tmp / "stable.key"
+        original.write_text("dummy-stable-value")
+        development = self.tmp / "development.key"
+        development.symlink_to(original)
+        files = dict(self.engine._service_key_files(), vidu=development)
+        with patch.object(self.engine, "_service_key_files", return_value=files):
+            self.engine.save_service_key("vidu", "dummy-development-value")
+        self.assertFalse(development.is_symlink())
+        self.assertEqual(original.read_text(), "dummy-stable-value")
+        self.assertEqual(development.read_text().strip(), "dummy-development-value")
+        self.assertEqual(stat.S_IMODE(development.stat().st_mode), 0o600)
+
     def test_settings_saves_keys_without_returning_them(self):
         files = {name: self.tmp / "keys" / name for name in ("vidu", "deepseek", "dashscope", "volc")}
         server = console_server.create_server("127.0.0.1", 0, engine=self.engine)

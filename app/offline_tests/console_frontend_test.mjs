@@ -526,6 +526,117 @@ async function enterRealMode(page, options = {}) {
 const tests = [];
 function test(name, fn) { tests.push({ name, fn }); }
 
+// One real scheduling decision, three views. Scripted arrivals, no generated host lines.
+function replayAudienceViews() {
+  const p = makePage({});
+  const s = p.state();
+  const rows = [
+    [0,'小陈','我今天请了病假去迪士尼'], [2,'阿杰','好家伙'],
+    [3,'小陈','碰到我领导了'], [4,'七喜','哈哈哈哈哈哈'],
+    [5,'老王','你领导怎么也没上班'], [6,'小陈','他早上在群里说今天去上海见个大客户'],
+    [7,'路人甲','主播哪里人'], [8,'路人乙','666666'],
+    [9,'小陈','他现在在排队跟玲娜贝儿合影'], [10,'米粒','完了完了'],
+    [11,'小陈','主播我要不要过去打个招呼啊？'], [17,'小陈','他对我比了个嘘的手势']
+  ];
+  s.events = p.call('parseScenarioText', JSON.stringify(rows.map(([t,speaker,text]) => ({t,speaker,text}))));
+  const steps = [];
+  for (const now of [0,3,11]) {
+    s.clock = now;
+    for (const e of s.events) if (e.status === 'scheduled' && e.t <= now) e.status = 'pending';
+    const f = p.call('selectFocus');
+    eq(f.events[0].t, now);
+    const step = {now};
+    const before = JSON.stringify(s.events);
+    for (const mode of ['focus','window','clues']) {
+      p.getEl('roomMode').value = mode;
+      f.room = p.call('roomSnapshot', f);
+      step[mode] = {kind:f.kind, ...p.call('audiencePayload', f)};
+      eq(JSON.stringify(s.events), before);
+    }
+    step.reasons = f.room.reasons;
+    steps.push(step);
+  }
+  return steps;
+}
+
+test('three views preserve the main question and isolate two earlier details', () => {
+  const steps = replayAudienceViews();
+  const {focus,window,clues} = steps.at(-1);
+  eq(JSON.stringify(focus.events), JSON.stringify(clues.events));
+  eq(JSON.stringify(window.events), JSON.stringify(clues.events));
+  eq(window.room.events.length, 10);
+  eq(clues.room.events.map(e => e.id).join(','), '6,9');
+  eq(steps[0].clues.room.events.length, 0);
+  assert(!JSON.stringify(steps).includes('嘘的手势'));
+  assert(!JSON.stringify(clues).includes('reasons'));
+});
+
+test('clues retain a correction and another viewer’s suggestion, skipping stale or redundant evidence', () => {
+  const p = makePage({});
+  const s = p.state();
+  s.clock = 20;
+  p.getEl('roomMode').value = 'clues';
+  const f = {kind:'normal',events:[{id:20,speaker:'小王',text:'年会的主持稿要重写吗？'}]};
+  s.events = [
+    ['小王','年会定在周五'], ['阿杰','年会可以改成线上'],
+    ['小王','更正，年会是下周三'], ['阿杰','年会可以改成线上！'],
+    ['小王','哈哈哈哈'], ['我','别忘了点歌']
+  ].map(([speaker,text],i) => ({id:i+1,t:10+i,speaker,text,kind:'normal',status:'pending'}));
+  const chosen = () => p.call('roomSnapshot', f).events.map(e => e.id).join(',');
+  eq(chosen(),'3,4');
+  s.events[2].status = 'failed';
+  s.events[0].status = 'selected';
+  eq(chosen(),'4');
+  s.events[3].status = 'scheduled';
+  s.events[1].t = 5;
+  eq(chosen(),'');
+  s.events[1].t = 21;
+  eq(chosen(),'');
+  for (const kind of ['voice','idle_topic','opening','closing'])
+    eq(p.call('roomSnapshot', {kind, events:[]}), undefined);
+  p.call('resetSimulation');
+  eq(chosen(),'');
+});
+
+test('clues may abstain on a topic switch or anonymous nickname; corrections respect event order', () => {
+  const p = makePage({});
+  const s = p.state();
+  s.clock = 10;
+  p.getEl('roomMode').value = 'clues';
+  const make = (id,speaker,text) => ({id,t:10,speaker,text,status:'pending',kind:'normal'});
+  const choose = e => p.call('roomSnapshot',{kind:'normal',events:[e]}).events.map(x=>x.id).join(',');
+  s.events = [make(1,'甜豆','猫咪满月啦'), make(2,'观众','我上周刚入职'), make(3,'路人','明天有雨')];
+  eq(choose(make(4,'甜豆','明天用哪台电脑？')),'');
+  eq(choose(make(4,'观众','那我该怎么办？')),'');
+  s.events = [make(1,'甜豆','更正，比赛在东门'), make(3,'甜豆','更正，比赛在南门')];
+  eq(choose(make(2,'甜豆','更正，比赛在西门')),'3');
+  const earliest = make(1,'甜豆','进场用纸质票');
+  s.events = [earliest,...Array.from({length:60},(_,i)=>make(i+2,'路人','哈哈'))];
+  eq(choose(make(65,'甜豆','那我还能进场吗？')),'');
+  s.events.pop();
+  eq(choose(make(65,'甜豆','那我还能进场吗？')),'1');
+});
+
+test('curated references reach the turn request but retain their place in line', async () => {
+  const backend = makeRealBackend();
+  const p = makePage({fetch: backend.fetch});
+  await enterRealMode(p);
+  p.getEl('roomMode').value = 'clues';
+  const s = p.state();
+  s.events = [
+    {id:1, kind:'normal', speaker:'路人', text:'@小林 <b>试试另一个出口</b>', t:0, status:'pending'},
+    {id:2, kind:'paid', speaker:'小林', text:'我该往哪走', t:0, amount:30, status:'pending'}
+  ];
+  await p.call('generateRealReply', p.call('selectFocus'));
+  const sent = backend.state.turnCalls.at(-1).focus;
+  eq(sent.room.mode, 'clues');
+  eq(sent.room.events[0].id, 1);
+  eq(sent.events.length, 1);
+  includes(p.getEl('focusCard').innerHTML, '&lt;b&gt;试试');
+  eq(s.events[0].status, 'pending');
+  eq(p.call('selectFocus').events[0].id, 1);
+});
+
 test('audience context is a bounded read-only snapshot, independent of the selected focus', async () => {
   const p = makePage({});
   const s = p.state();
@@ -1610,7 +1721,9 @@ test('admin panel moved to topbar modal; open/close works', async () => {
 });
 
 // ---------- 运行 ----------
-if (!process.env.CONSOLE_TEST_NO_RUN) {
+if (process.argv[2] === '--room-replay' && !process.env.CONSOLE_TEST_NO_RUN) {
+  console.log(JSON.stringify(replayAudienceViews(), null, 2));
+} else if (!process.env.CONSOLE_TEST_NO_RUN) {
 let failed = 0;
 process.on('unhandledRejection', (e) => { failed++; console.error('UNHANDLED REJECTION:', e); });
 for (const t of tests) {
