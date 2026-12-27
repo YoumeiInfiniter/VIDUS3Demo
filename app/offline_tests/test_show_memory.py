@@ -19,6 +19,29 @@ def feed(memory, first, last):
 
 
 class SelectionTests(unittest.TestCase):
+    def test_room_input_is_transient_and_cannot_replace_focus_or_leak_into_recall(self):
+        m = ShowMemory("A")
+        feed(m, 1, 20)
+        f = scene(41)[0]
+        f["events"][0]["id"] = 10
+        f["room"] = dict(mode="focus")
+        a, clean, refs = compose_messages(m, f, {})
+        side = dict(id=11, t=9, speaker="店主", text="一滴水也不能沾",
+                    status="pending", kind="paid", amount=808080)
+        bad = [dict(side, id=12, text="越界", **change) for change in
+               (dict(t=21), dict(t=5), dict(kind="voice"), dict(status="scheduled"), dict(t=True))]
+        f["room"] = dict(mode="window", now=20, events=bad + [side, side, dict(side, id=10, text="越界")])
+        b, prompt, brefs = compose_messages(m, f, {})
+        self.assertEqual((a[:-1], clean, refs), (b[:-1], prompt, brefs))
+        self.assertTrue(refs)
+        self.assertEqual(str(b).count(side["text"]), 1)
+        self.assertNotIn("808080", str(b))
+        self.assertNotIn("越界", str(b))
+        for kind in ("voice", "closing", "opening", "idle_topic"):
+            self.assertNotIn(side["text"], str(compose_messages(m, dict(f, kind=kind), {})))
+        m.finish(21, f, {}, "sent", "收到", prompt=prompt)
+        self.assertNotIn(side["text"], str(m.export()) + str(m.history))
+
     def test_sixty_turns_against_old_window(self):
         mem, rows = replay()
         self.assertEqual(rows[-1]["seconds"], 1800)
@@ -130,6 +153,21 @@ class SelectionTests(unittest.TestCase):
 
 
 class EngineMemoryTests(EngineTestBase):
+    def test_room_reaches_live_model_without_becoming_an_answered_request(self):
+        eng, _, llm, _, _ = self.make()
+        sid = eng.start(request_id="start", client_id="page")["session_id"]
+        f = focus("来客", "晴天呢？")
+        f["events"][0]["id"] = 2
+        f["room"] = dict(mode="window", now=5, events=[
+            dict(id=1, kind="normal", t=4, speaker="店主", text="唱首歌", status="pending")])
+        res = eng.turn(f, {}, session_id=sid, request_id="probe", turn_id="t")
+        self.assertTrue(res["ok"], res)
+        self.assertIn("唱首歌", llm.calls[-1][-1]["content"])
+        self.assertFalse(res.get("song_requested"))
+        self.assertTrue(wait_until(lambda: eng.playback_state()["last"] is not None))
+        self.assertNotIn("唱首歌", str(eng._session.memory.export()))
+        self.assertTrue(eng.stop("done", session_id=sid)["ended"])
+
     def test_both_playback_paths_and_archive(self):
         for streaming in (True, False):
             with self.subTest(streaming=streaming):

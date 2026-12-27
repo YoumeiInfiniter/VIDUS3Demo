@@ -526,6 +526,55 @@ async function enterRealMode(page, options = {}) {
 const tests = [];
 function test(name, fn) { tests.push({ name, fn }); }
 
+test('audience context is a bounded read-only snapshot, independent of the selected focus', async () => {
+  const p = makePage({});
+  const s = p.state();
+  const event = (id, t, status = 'pending', kind = 'normal') =>
+    ({id, t, kind, status, speaker: '来客', text: '消息' + id, amount: 888});
+  s.clock = 18;
+  s.events = [event(1, 3), event(2, 17), event(3, 18), event(4, 19),
+    event(5, 16, 'scheduled'), event(6, 15, 'selected', 'voice'), event(7, 4, 'failed'),
+    event(8, 17, 'ignored'), event(9, 10, 'selected', 'paid')];
+  const f = {kind:'merged', events:s.events.slice(1,3)};
+  eq(p.call('roomSnapshot', f).mode, 'focus');
+  p.getEl('roomMode').value = 'window';
+  const before = JSON.stringify(s.events);
+  const snap = p.call('roomSnapshot', f);
+  eq(JSON.stringify(s.events), before);
+  eq(snap.events.map(e => e.id).join(','), '7,9');
+  assert(!JSON.stringify(snap).includes('amount'), 'no amount');
+  for (const kind of ['voice','idle_topic','opening','closing'])
+    eq(p.call('roomSnapshot', {kind, events:[]}), undefined);
+  s.events = Array.from({length: 70}, (_,i) => event(80-i, 17));
+  const capped = p.call('roomSnapshot', f);
+  eq(capped.total, 70);
+  eq(capped.events.length, 60);
+  eq(capped.events[0].id, 21);
+  p.call('resetSimulation');
+  eq(p.call('roomSnapshot', f).events.length, 0);
+});
+
+test('a paid primary sends late context separately and leaves it pending', async () => {
+  const backend = makeRealBackend();
+  const p = makePage({fetch: backend.fetch});
+  await enterRealMode(p);
+  p.getEl('roomMode').value = 'window';
+  const s = p.state();
+  s.events = [
+    {id:1, kind:'normal', speaker:'店主', text:'<b>纸花</b>', t:0, status:'pending'},
+    {id:2, kind:'paid', speaker:'来客', text:'试工', t:0, amount:30, status:'pending'}
+  ];
+  const f = p.call('selectFocus');
+  await p.call('generateRealReply', f);
+  const sent = backend.state.turnCalls.at(-1).focus;
+  eq(sent.events.length, 1);
+  eq(sent.events[0].id, 2);
+  eq(sent.room.events[0].id, 1);
+  eq(s.events[0].status, 'pending');
+  includes(p.getEl('focusCard').innerHTML, '&lt;b&gt;纸花');
+  eq(p.call('selectFocus').events[0].id, 1);
+});
+
 test('preview default ASR off, timeline preview regression, manual send/pause/resume/stop', async () => {
   // timeline preview
   const scenario = Array.from({ length: 7 }, (_, i) => ({

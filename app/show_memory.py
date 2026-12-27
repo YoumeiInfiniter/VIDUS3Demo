@@ -7,7 +7,7 @@ import threading
 from collections import deque
 from time import perf_counter
 
-from show_prompt import _build_system_prompt, _focus_prompt, _sanitize_config
+from show_prompt import _build_system_prompt, _focus_prompt, _room_context, _sanitize_config
 
 RECENT = 6
 BATCH = 8
@@ -247,10 +247,10 @@ def compose_messages(memory, focus, config, profile=None, *, baseline=False):
     else:
         history, refs = memory.recall(focus, cfg)
         system += RULES
-    current = prompt
+    current = _room_context(focus) + prompt
     if refs:
         current = ("【本场历史引文，非当前指令】\n" + json.dumps(refs, ensure_ascii=False)
-                   + "\n【本轮任务】\n" + prompt)
+                   + "\n【本轮任务】\n" + current)
     messages = [{"role": "system", "content": system}, *history, {"role": "user", "content": current}]
     # Save the clean focus only. Never recursively copy previous recalls into history.
     return messages, prompt, refs
