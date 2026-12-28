@@ -1982,6 +1982,35 @@ test('admin panel moved to topbar modal; open/close works', async () => {
   assert(p.errors.length === 0, 'no JS errors: ' + p.errors.join('\n'));
 });
 
+test('memory preview is opt-in, bounded, independent and never consumes a pending turn', async () => {
+  const backend = makeRealBackend();
+  const p = makePage({fetch:backend.fetch});
+  await p.flush(10);
+  p.getEl('memoryMode').value = 'hybrid';
+  p.call('prepareMemory');
+  eq(p.fetchCallsFor('/api/memory/prepare').length,0,'no preview offline');
+  await enterRealMode(p);
+  eq(p.parseBody(p.fetchCallsFor('/api/vidu/start')[0]).show_config.memoryMode,'hybrid','bound at connect');
+  assert(p.getEl('memoryMode').disabled,'locked');
+  const s=p.state();
+  s.thinking=true;
+  s.events=[];
+  p.call('prepareMemory');
+  s.clock+=0.1;
+  s.events=Array.from({length:6},(_,i)=>({id:i,t:0,speaker:'路人',viewer_id:'id'+i,
+    text:'上次那首歌叫什么'+i,status:'pending',kind:i===5?'voice':'normal'}));
+  p.call('prepareMemory');
+  p.call('prepareMemory');
+  await p.flush(5);
+  const calls=p.fetchCallsFor('/api/memory/prepare');
+  eq(calls.length,1,'throttle');
+  const body=p.parseBody(calls[0]);
+  eq(body.texts.length,3,'bounded');
+  assert(!JSON.stringify(body.texts).includes('路人') && !body.texts.some(s=>s.endsWith('5')),'omit identity and voice');
+  assert(s.events.every(e=>e.status==='pending'),'no selection');
+  eq(p.call('audiencePayload',{events:[s.events[0]]}).events[0].viewer_id,'id0','stable id on actual turn');
+});
+
 // ---------- 运行 ----------
 if (process.argv[2] === '--room-replay' && !process.env.CONSOLE_TEST_NO_RUN) {
   console.log(JSON.stringify(replayAudienceViews(process.argv.includes('--relay')), null, 2));

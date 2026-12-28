@@ -393,6 +393,14 @@
           <option value="linked">D · 多人接话（实验，最多 2 条）</option>
         </select>
       </label>
+      <label class="row hint">本场记忆
+        <select id="memoryMode" autocomplete="off">
+          <option value="rules">规则记忆 · 默认</option>
+          <option value="vector">向量记忆 · 实验</option>
+          <option value="hybrid">混合记忆 · 实验</option>
+        </select>
+      </label>
+      <div class="hint">连接前选择。实验模式将候选弹幕和已发送对话交给百炼 Flash，额外计费。未就绪沿用规则。</div>
       <div id="focusCard" class="focus-card">
         <div class="focus-label">当前状态</div>
         <div class="focus-title">未开始</div>
@@ -760,7 +768,7 @@ const TOPIC_PRESETS = {
 const storageKeys = { scenario: 'vidus3_public_scenario_v2', config: 'vidus3_public_config_v2', pendingTheme: 'vidus3_public_pending_theme_v2' };
 const FILE_PREVIEW = location.protocol === 'file:';
 const CONSOLE_TOKEN = (document.querySelector('meta[name="console-token"]') || {}).content || '';
-const FRONTEND_VERSION = 'v0.1-demo-20261226';
+const FRONTEND_VERSION = 'v0.3-memory-dev';
 const HEARTBEAT_INTERVAL_MS = 5000;
 const HEARTBEAT_FAIL_LIMIT = 3;
 const PAUSE_TIMEOUT_MS = 20000;
@@ -859,6 +867,10 @@ function clusterNormals(events) {
   return groups;
 }
 function esc(s) { return String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
+function viewerField(item) {
+  return typeof item.viewer_id === 'string' && item.viewer_id.trim()
+    ? {viewer_id:item.viewer_id.trim().slice(0,80)} : {};
+}
 function parseScenarioText(text) {
   let data;
   try { data = JSON.parse(text); } catch (e) { throw new Error('JSON 解析失败：' + e.message); }
@@ -874,13 +886,13 @@ function parseScenarioText(text) {
     if (!text) throw new Error(`第 ${i + 1} 条 text 不能为空`);
     const amount = kind === 'paid' ? Number(x.amount || 0) : 0;
     if (kind === 'paid' && (!Number.isFinite(amount) || amount < 0)) throw new Error(`第 ${i + 1} 条付费 amount 无效`);
-    out.push({ id: i + 1, t, speaker, text, kind, amount, status: 'scheduled' });
+    out.push({ id: i + 1, ...viewerField(x), t, speaker, text, kind, amount, status: 'scheduled' });
   });
   out.sort((a, b) => a.t - b.t || a.id - b.id);
   out.forEach((e, i) => e.id = i + 1);
   return out;
 }
-function scenarioPlain() { return state.events.map(e => ({ t: Number(e.t.toFixed(2)), speaker: e.speaker, text: e.text, kind: e.kind, ...(e.kind === 'paid' ? { amount: e.amount } : {}) })); }
+function scenarioPlain() { return state.events.map(e => ({ t: Number(e.t.toFixed(2)), ...viewerField(e), speaker: e.speaker, text: e.text, kind: e.kind, ...(e.kind === 'paid' ? { amount: e.amount } : {}) })); }
 function setScenarioMsg(text, cls = '') { const m = el('scenarioMsg'); m.textContent = text; m.className = 'msg ' + cls; }
 function setConfigMsg(text, cls = '') { const m = el('configMsg'); m.textContent = text; m.className = 'msg ' + cls; }
 
@@ -1615,7 +1627,7 @@ function roomSnapshot(focus) {
 function audiencePayload(focus) {
   const room = focus.room;
   return {
-    events: focus.events.map(({id,speaker,text,kind}) => ({id,speaker,text,kind})),
+    events: focus.events.map(e => ({id:e.id,speaker:e.speaker,text:e.text,kind:e.kind,...viewerField(e)})),
     room: ['clues','linked'].includes(room?.mode) ? {mode: room.mode, now: room.now, events: room.events} : room
   };
 }
@@ -1625,7 +1637,7 @@ function normalizeQueueItem(x) {
   if (!text) return null;
   const kind = x.kind === 'paid' ? 'paid' : 'normal';
   return {
-    speaker: String(x.speaker ?? '观众').trim() || '观众',
+    ...viewerField(x), speaker: String(x.speaker ?? '观众').trim() || '观众',
     text,
     kind,
     amount: kind === 'paid' ? Number(x.amount || 0) : 0
@@ -1658,7 +1670,7 @@ function injectDanmaku(item, source) {
   }
   const kind = item.kind === 'paid' ? 'paid' : 'normal';
   const ev = {
-    id: state.nextId++, t: state.clock, speaker: item.speaker || '观众', text: item.text,
+    id: state.nextId++, t: state.clock, ...viewerField(item), speaker: item.speaker || '观众', text: item.text,
     kind, amount: kind === 'paid' ? Number(item.amount || 0) : 0,
     status: 'pending', source: source || 'manual'
   };
@@ -2175,6 +2187,31 @@ async function finishGracefulEnd(reason = 'graceful_end') {
   state.gracefulEnd = null;
   renderAll();
 }
+// Sample pending questions without consuming the queue or delaying a turn.
+function prepareMemory() {
+  const sid = state.viduSessionId;
+  if (!state.realMode || !sid || !['hybrid','vector'].includes(el('memoryMode').value)
+      || state.gracefulEnd || state.viduStopping || state.viduConnecting
+      || !(state.speaking || state.thinking) || state.clock < (state.nextPreview || 0)) return;
+  const pending = state.events.filter(e => e.status === 'pending' &&
+    (e.kind === 'paid' || (e.kind === 'normal' && e.t >= state.clock - NORMAL_TTL_S)) &&
+    e.text.length >= 5 && e.text.length <= 500);
+  const texts = pending.sort((a,b) => (b.amount||0)-(a.amount||0) || b.t-a.t)
+    .slice(0,3).map(e => e.text);
+  const key = JSON.stringify([sid,...texts]);
+  if (!texts.length) return;
+  state.nextPreview = state.clock + 0.5;
+  if (state.previewKey === key) return;
+  state.previewKey = key;
+  apiFetch('/api/memory/prepare', {method:'POST', headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({session_id:sid,client_id:state.clientId,texts})})
+    .then(r=>r.json()).then(data=>{
+      if (sid === state.viduSessionId && data.failed && state.warnedPreview !== sid) {
+        state.warnedPreview = sid;
+        addLog('本场向量服务不可用或已达预算，自动沿用规则记忆。');
+      }
+    }).catch(()=>{ if (state.previewKey === key) state.previewKey = null; });
+}
 function tick() {
   if (state.mode !== 'running') return;
   if (state.viduConnecting || state.viduStopping || state.existingViduActive) {
@@ -2185,6 +2222,7 @@ function tick() {
   const effSpeed = state.realMode ? 1 : state.speed;
   const dt = Math.min(0.5, (now - state.lastTick) / 1000) * effSpeed;
   state.lastTick = now;
+  if (state.clock === 0) state.nextPreview = 0;
   state.clock += dt;
   // 按时间线的预设弹幕（默认关闭，可勾选启用）
   if (state.timelineEnabled && !state.gracefulEnd) {
@@ -2252,6 +2290,7 @@ function tick() {
     renderAll();
     return;
   }
+  prepareMemory();
   // 若空闲则选焦点
   if (state.thinking) {
     renderAll();
@@ -2497,6 +2536,12 @@ async function generateRealReply(focus) {
     if (!res.ok || !data.ok) {
       throw new Error(data.error || data.code || ('HTTP ' + res.status));
     }
+    if (data.memory_report) {
+      const {state:step, sources} = data.memory_report;
+      const why = {ready:'向量已就绪', cold:'追问未就绪，沿用规则', incomplete:'历史未就绪，沿用规则',
+        failed:'向量不可用，沿用规则', skip:'未进入向量筛选，沿用规则'};
+      addLog('[本场记忆] ' + why[step] + (sources.length ? ' · 引用第 ' + sources.join('、') + ' 轮' : ' · 无旧引文'));
+    }
     finishRealTurn(focus, data, token);
   } catch (e) {
     if (token !== state.turnToken) return;
@@ -2629,6 +2674,7 @@ function sessionLimitText() {
   return state.viduMaxSeconds > 0 ? `单场 ${state.viduMaxSeconds} 秒后自动请求挂断` : '不限时，请手动停止';
 }
 function renderViduInfo() {
+  el('memoryMode').disabled = !!(state.viduConnecting || state.realMode || state.viduStopping || state.existingViduActive);
   const badge = el('realModeBadge');
   const connectBtn = el('btnViduConnect');
   const leaveBtn = el('btnViduLeave');
@@ -2832,6 +2878,7 @@ async function connectVidu() {
       const res = await apiFetch('/api/session');
       const data = await res.json().catch(() => ({}));
       if (!res.ok || !data.active || !data.managed_rtc || !data.session_id) throw new Error(data.error || '没有可恢复的会话');
+      el('memoryMode').value = data.memory_mode || 'rules';
       state.viduSessionId = data.session_id;
       state.viduRequestId = data.request_id || null;
       state.viduLiveId = data.live_id;
@@ -2861,7 +2908,9 @@ async function connectVidu() {
     }
     return;
   }
-  const ok = confirm('连接将创建真实 Vidu 会话，按秒计费。' + sessionLimitText() + '。DeepSeek 和语音合成另计。\n真实 ASR 默认关闭；暂停不等于断开仍按秒计费；停止/首帧超时/暂停超时/关闭页面会发起挂断或清理，但关闭页面只是尽力发送、不保证成功；必须核对原 live_id 为 ended，未确认会锁定新场（页面失效时可终端 curl -X POST /api/vidu/stop）。确认连接？');
+  const memoryMode = ['vector','hybrid'].includes(el('memoryMode').value) ? el('memoryMode').value : 'rules';
+  const feeNotice = memoryMode === 'rules' ? '' : '本场将向百炼发送候选弹幕、历史弹幕和已发送台词，向量服务另计费。';
+  const ok = confirm(feeNotice + '连接将创建真实 Vidu 会话，按秒计费。' + sessionLimitText() + '。DeepSeek 和语音合成另计。\n真实 ASR 默认关闭；暂停不等于断开仍按秒计费；停止/首帧超时/暂停超时/关闭页面会发起挂断或清理，但关闭页面只是尽力发送、不保证成功；必须核对原 live_id 为 ended，未确认会锁定新场（页面失效时可终端 curl -X POST /api/vidu/stop）。确认连接？');
   if (!ok) return;
   const requestId = uuid();
   const connectToken = ++state.connectToken;
@@ -2876,7 +2925,7 @@ async function connectVidu() {
   addLog('正在创建真实 Vidu 会话…');
   let boundSessionId = null;
   try {
-    const res = await apiFetch('/api/vidu/start', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ request_id: requestId, client_id: state.clientId, gesture_profile: state.config.gestureProfile || 'closeup_emotional_female', show_config: JSON.parse(JSON.stringify(state.config)) }) });
+    const res = await apiFetch('/api/vidu/start', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ request_id: requestId, client_id: state.clientId, gesture_profile: state.config.gestureProfile || 'closeup_emotional_female', show_config: {...state.config, memoryMode} }) });
     const data = await res.json().catch(() => ({}));
     if (connectToken !== state.connectToken) {
       addLog('开场响应到达时连接已被取消，正在按 request_id 清理。');
@@ -3208,6 +3257,7 @@ async function checkExistingVidu() {
     state.verifyRequired = !!data.verify_required;
     if (data.active) {
       state.existingViduActive = true;
+      el('memoryMode').value = data.memory_mode || 'rules';
       state.viduSessionId = data.session_id;
       state.viduRequestId = data.request_id || null;
       state.viduLiveId = data.live_id;
@@ -3745,7 +3795,7 @@ function wire() {
     try {
       const ev = parseScenarioText(el('scenarioEditor').value);
       if (!ev.length) throw new Error('预设弹幕列表为空，请先在「预设弹幕列表」导入外部 JSON 或选题弹幕。');
-      loadQueue(ev.map(e => ({ speaker: e.speaker, text: e.text, kind: e.kind, amount: e.amount })), '来自预设弹幕列表');
+      loadQueue(ev.map(e => ({ ...viewerField(e), speaker: e.speaker, text: e.text, kind: e.kind, amount: e.amount })), '来自预设弹幕列表');
       setManualMsg(`已把预设弹幕列表的 ${ev.length} 条载入发送队列（忽略 t，按队列顺序发送）。`, 'ok');
       addLog(`已从预设弹幕列表载入发送队列：${ev.length} 条。`);
       if (state.sendMode === 'queue') activateInputTab('emitter');

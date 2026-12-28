@@ -124,6 +124,10 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(code, 200, started)
         self.assertTrue(started["active"])
         sid, lid = started["session_id"], started["live_id"]
+        preview = {"session_id": sid, "client_id": "c1", "texts": ["还记得之前那首歌吗"]}
+        self.assertEqual(req(self.base, "POST", "/api/memory/prepare", body=preview)[0], 401)
+        code, info = req(self.base, "POST", "/api/memory/prepare", token=self.token, body=preview)
+        self.assertEqual((code, info["mode"]), (200, "rules"))
         self.assertIn("managed_rtc", started)
         self.assertEqual(len(self.vidu.create_calls), 1)
         # 相同 request_id 幂等，不重复创建

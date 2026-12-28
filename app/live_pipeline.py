@@ -32,6 +32,7 @@ from llm_client import LLMClient
 from show_prompt import (ACTION_TEXT, LAUGH_INSTRUCTIONS, TONE_INSTRUCTIONS, TWO_PART_INSTRUCTIONS,
                          _extract_strict_reply, _room_rows)
 from show_memory import ShowMemory, compose_messages
+from show_vectors import QwenVectors
 from qwen_tts import DEFAULT_KEY as TTS_KEY, TONE_CUES, clean_spoken_text, synthesize_qwen, tone_input
 from volc_tts import synthesize_volc
 from voice_manager import VOICE_MANAGER
@@ -47,7 +48,7 @@ IMAGE_FILE = HARNESS_DIR / "私有素材" / "avatar.png"
 VOICE_FILE = HARNESS_DIR / "私有素材" / "voice_id.txt"
 DEEPSEEK_KEY = Path.home() / ".vidus3demo" / "deepseek_api_key"
 LIVE_LOG = REC_DIR / "live_mvp.jsonl"
-HARNESS_VERSION = "v0.2-memory-dev"
+HARNESS_VERSION = "v0.3-memory-dev"
 
 IDLE_MOTION = {
     "enabled": True,
@@ -197,7 +198,7 @@ def _sanitize_show_config(config) -> dict:
     if not isinstance(config, dict):
         return {}
     keys = (
-        "version", "roleLocked", "personality", "style", "redLines", "paidRules",
+        "memoryMode", "version", "roleLocked", "personality", "style", "redLines", "paidRules",
         "themeTitle", "mainline", "queue", "opening", "transition", "farewell",
         "idleAutoTopic", "idleDelay", "idleTopics", "gestureProfile", "actionTiming", "actionReturn", "twoPartActions", "toneMode", "songAvailable",
     )
@@ -462,6 +463,7 @@ class _TurnContext:
         self.stage = "queued"
         self.waiter: concurrent.futures.Future | None = None
         self.user_prompt = ""
+        self.memory_report = None
         self.say = ""
         self.first: _ReplyPart | None = None
         self.second: _ReplyPart | None = None
@@ -1135,6 +1137,7 @@ class LiveEngine:
             "turns": session.completed_turns if session else 0,
             "turn_seq": session.turn_seq if session else 0,
             "last_turn": session.last_turn if session else None,
+            "memory_mode": session.memory.mode if session else "rules",
             "history_len": len(session.history) if session else 0,
             "billed_seconds": (session.last_billing if session else self._last_billing).get("billed_seconds", self._last_billing.get("billed_seconds")) if session else self._last_billing.get("billed_seconds"),
             "credits_cost": (session.last_billing if session else self._last_billing).get("credits_cost", self._last_billing.get("credits_cost")) if session else self._last_billing.get("credits_cost"),
@@ -2030,6 +2033,8 @@ class LiveEngine:
             session.gesture_profile = profile_id
             session.gesture_last = {}
             session.show_config = show_config_safe
+            session.memory.enable_vectors(show_config_safe.get("memoryMode"), QwenVectors(
+                self._pending_path.parent / "embedding_budget.json", VOICE_MANAGER._api_key))
             try:
                 voice_info = {"provider": VOICE_MANAGER.active_provider(), "voice_id": VOICE_MANAGER.current_voice_id()}
             except Exception:
@@ -2656,6 +2661,18 @@ class LiveEngine:
         except OSError:
             pass
 
+    def prepare_memory(self, texts, session_id, client_id):
+        """Authenticated, best-effort preview. No turn dispatch or lease renewal."""
+        with self._lock:
+            session = self._session
+            if (self._state != "active" or not session or session.session_id != session_id
+                    or not client_id or client_id != session.client_id):
+                raise LiveError("stale memory preview", "stale_session", 409)
+            memory = session.memory
+            memory.prepare(texts)
+            return {"ok": True, "mode": memory.mode,
+                    "failed": bool(memory.vectors and memory.vectors.failed)}
+
     def turn(self, focus: dict, config: dict, *, session_id: str | None = None, request_id: str | None = None, turn_id: str | None = None, client_id: str | None = None, interrupt: bool = False, wait_timeout_s: float | None = None) -> dict:
         if not isinstance(focus, dict):
             focus = {}
@@ -3019,6 +3036,11 @@ class LiveEngine:
         two_part = self._streaming_tts and ctx.config.get("twoPartActions") is True
         if two_part:
             messages[0]["content"] += TWO_PART_INSTRUCTIONS
+        if session.memory.vectors:
+            ctx.memory_report = dict(state=session.memory.last_search["state"],
+                                     sources=[ref["source"] for ref in refs])
+            self._log_live({"event": "memory_search", "session_id": session.session_id,
+                            "turn": ctx.seq_no, **session.memory.last_search})
         if refs:
             self._log_live({"event": "memory_recall", "session_id": session.session_id,
                             "turn": ctx.seq_no, "turn_id": ctx.turn_id,
@@ -3173,6 +3195,7 @@ class LiveEngine:
             "action": action_text,
             "action_report": ctx.action_report,
             "tone_plan": ctx.tone_report,
+            "memory_report": ctx.memory_report,
             "action_voice_sync": ("action_after_first_pcm" if ctx.first.report["status"] == "pending"
                                   else "action_and_text_sent_just_before_first_pcm" if action_text else "none"),
             "action_key": action_key,
@@ -3282,6 +3305,7 @@ class LiveEngine:
             "action": action_text,
             "action_report": ctx.action_report,
             "tone_plan": ctx.tone_report,
+            "memory_report": ctx.memory_report,
             "action_voice_sync": ("action_after_first_pcm" if ctx.first.report["status"] == "pending"
                                   else "action_and_text_sent_just_before_first_pcm" if action_text else "none"),
             "action_key": action_key,

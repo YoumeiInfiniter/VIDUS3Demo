@@ -269,7 +269,7 @@ class Handler(SimpleHTTPRequestHandler):
         path = self.path.split("?", 1)[0]
         protected = {
             "/api/settings",
-            "/api/voice", "/api/turn", "/api/vidu/start",
+            "/api/voice", "/api/turn", "/api/memory/prepare", "/api/vidu/start",
             "/api/vidu/heartbeat", "/api/vidu/interrupt", "/api/vidu/verify",
             "/api/avatar", "/api/avatar/reset",
             "/api/tts/voice", "/api/tts/voice/clone", "/api/tts/voice/volc/key", "/api/tts/voice/volc/clone", "/api/tts/voice/volc/query", "/api/vidu/abandon-unconfirmed",
@@ -420,6 +420,14 @@ class Handler(SimpleHTTPRequestHandler):
                 self._send_json(self.engine.verify_last())
             except Exception as e:  # noqa: BLE001
                 self._send_json({"ok": False, "error": f"{type(e).__name__}: {e}"}, 500)
+            return
+        if path == "/api/memory/prepare":
+            body = self._read_json()
+            try:
+                self._send_json(self.engine.prepare_memory(
+                    body.get("texts"), body.get("session_id"), body.get("client_id")))
+            except LiveError as e:
+                self._send_live_error(e)
             return
         if path == "/api/turn":
             body = self._read_json()
