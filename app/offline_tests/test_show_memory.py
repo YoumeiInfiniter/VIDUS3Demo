@@ -40,8 +40,8 @@ class SelectionTests(unittest.TestCase):
         for correction in ("口误，周二", "更正，叫我小齐"):
             m = ShowMemory("A")
             for i, name in enumerate(("小周", "小许"), 1):
-                m.finish(i, focus("观众", "叫我" + name), {}, "sent", "周二")
-            m.finish(3, focus("观众", correction), {}, "sent", "收到")
+                m.finish(i, focus("暖暖", "叫我" + name), {}, "sent", "周二")
+            m.finish(3, focus("暖暖", correction), {}, "sent", "收到")
             self.assertEqual(m.export()["invalid"], [])
 
     def test_instrument_correction_does_not_replace_unrelated_music_comment(self):
