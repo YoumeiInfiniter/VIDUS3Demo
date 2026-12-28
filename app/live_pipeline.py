@@ -3142,11 +3142,14 @@ class LiveEngine:
         if not sent:
             return self._canceled_result(ctx) if stale else {"ok": False, "error": f"send text failed: {err}", "status": "send_failed", "session_id": session.session_id, "turn_id": ctx.turn_id, "request_id": ctx.request_id}
 
-    def _pace_pcm(self, ctx: _TurnContext, part: _ReplyPart, interval: float, last_chunk: bool) -> None:
-        """借用包间等待发动作。只在当前台词段内调度，不延长短句或跨轮补发。"""
+    def _pace_pcm(self, ctx: _TurnContext, part: _ReplyPart, interval: float, last_chunk: bool,
+                  next_due: float | None = None, chunk_start: float | None = None) -> float | None:
+        """按绝对时间表发送 PCM；借用包间等待发动作，不累计发送耗时造成越来越慢。"""
         now = self._clock()
         if part.first_pcm_at is None:
             part.first_pcm_at = now
+        if next_due is None:
+            next_due = (chunk_start if chunk_start is not None else now) + interval
         report = part.report
         if report["status"] == "pending":
             # Send only after the segment's first successful audio write.
@@ -3159,14 +3162,18 @@ class LiveEngine:
                 sent, err, stale = self._send_reply_action(ctx, part)
                 if not sent:
                     if stale:
-                        return
+                        return next_due if not last_chunk else None
                     # 已有音频发出，终止余下口播并显式报告失败，不重试旧动作。
                     raise RuntimeError(f"send action failed: {err}")
-                interval = max(0.0, now + interval - self._clock())
         if part.sent_at is not None and report["offset_ms"] is None:
             report["offset_ms"] = round((part.sent_at - part.first_pcm_at) * 1000, 1)
-        if not last_chunk and interval > 0:
-            self._sleep(interval)
+        if not last_chunk:
+            wait = next_due - self._clock()
+            if wait > 0:
+                self._sleep(wait)
+            next_due += interval
+            return next_due
+        return None
 
     def _synthesize_segment(self, ctx, text, part, *, first_segment):
         # Render after splitting. Never write the synthesis copy back to ctx.say.
@@ -3584,11 +3591,13 @@ class LiveEngine:
 
         def _send_block(pcm: bytes, part: _ReplyPart) -> bool:
             nonlocal sent, status, error
+            next_due = None
             for offset in range(0, len(pcm), chunk_bytes):
                 if not self._ctx_valid(ctx):
                     status = "interrupted"
                     return False
                 chunk = pcm[offset:offset + chunk_bytes]
+                chunk_start = self._clock()
                 if not self._send_session_binary(ctx, chunk):
                     status = "interrupted" if not self._ctx_valid(ctx) else "error"
                     if status == "error":
@@ -3598,7 +3607,8 @@ class LiveEngine:
                 with self._lock:
                     if session.playback is playback:
                         playback["sent_bytes"] = sent
-                self._pace_pcm(ctx, part, interval, offset + chunk_bytes >= len(pcm))
+                next_due = self._pace_pcm(
+                    ctx, part, interval, offset + chunk_bytes >= len(pcm), next_due, chunk_start)
             return True
 
         producer_thread = None
@@ -3728,11 +3738,13 @@ class LiveEngine:
             })
         try:
             if status != "interrupted":
+                next_due = None
                 for offset in range(0, len(pcm), chunk_bytes):
                     if not self._ctx_valid(ctx):
                         status = "interrupted"
                         break
                     chunk = pcm[offset:offset + chunk_bytes]
+                    chunk_start = self._clock()
                     if not self._send_session_binary(ctx, chunk):
                         status = "interrupted" if not self._ctx_valid(ctx) else "error"
                         if status == "error":
@@ -3742,7 +3754,8 @@ class LiveEngine:
                     with self._lock:
                         if session.playback is playback:
                             playback["sent_bytes"] = sent
-                    self._pace_pcm(ctx, ctx.first, interval, offset + chunk_bytes >= len(pcm))
+                    next_due = self._pace_pcm(
+                        ctx, ctx.first, interval, offset + chunk_bytes >= len(pcm), next_due, chunk_start)
                 if status == "starting":
                     # 所有 PCM 已发完：保留尾部缓冲，不把“已发送”当作“观众已听清”
                     status = "sent"

@@ -239,7 +239,7 @@ python app/console_server.py --port 8778
 ```bash
 source .venv/bin/activate
 bash app/offline_tests/run_offline.sh
-# 当前通过：140 项 Python 测试 + 43 组 Node 前端测试
+# 当前通过：141 项 Python 测试 + 43 组 Node 前端测试
 ```
 
 如果使用自定义虚拟环境，可指定 `VIDU_OFFLINE_PYTHON=/path/to/.venv/bin/python`。

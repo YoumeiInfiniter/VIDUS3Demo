@@ -1187,6 +1187,37 @@ class B2BackendTests(EngineTestBase):
                     self.assertEqual(last["sent_bytes"], 19200)
                     self.assertTrue(eng.stop("done", session_id=res["session_id"])["ended"])
 
+    def test_pcm_pacing_compensates_send_latency(self):
+        reply = dict(say="好，我挥挥手！", action_decision="execute", action="wave")
+        eng, vidu, _, tts, _ = self.make(llm=FakeLLM(reply=reply), tts=FakeTTS(pcm_bytes=19200),
+                                        streaming_tts=True, thinking_action=False,
+                                        pcm_chunk_interval=0.1, pcm_chunk_bytes=4800, pcm_tail_chunks=0)
+        sid = eng.start(request_id="s", client_id="page")["session_id"]
+        clock = {"t": 0.0}
+        returned = threading.Event()
+        trace = []
+        first = {"t": None}
+
+        def on_binary(ws, data):
+            if first["t"] is None:
+                first["t"] = clock["t"]
+            if not returned.wait(1):
+                raise TimeoutError("turn response missing")
+            trace.append(round(clock["t"] - first["t"], 3))
+            clock["t"] += 0.03  # 模拟每次发送耗时
+
+        eng._clock = lambda: clock["t"]
+        eng._sleep = lambda dt: clock.__setitem__("t", clock["t"] + dt)
+        vidu.on_ws_send_binary = on_binary
+        res = eng.turn({"kind": "normal", "events": [{"speaker": "甲", "text": "打个招呼"}]},
+                       {"actionTiming": "lead"}, session_id=sid, request_id="req", turn_id="t")
+        returned.set()
+        self.assertTrue(res["ok"], res)
+        self.assertTrue(wait_until(lambda: eng.playback_state()["last"]))
+        self.assertEqual(trace, [0.0, 0.1, 0.2, 0.3])
+        eng._clock, eng._sleep = time.monotonic, FAST_SLEEP
+        self.assertTrue(eng.stop("done", session_id=sid)["ended"])
+
     def test_short_first_segment_never_schedules_a_late_second_action(self):
         for size, expected in ((4800, 0), (9600, 100)):
             reply = dict(say="好，我挥挥手！" + "接下来聊聊天。" * 9, action_decision="execute", action="wave")
