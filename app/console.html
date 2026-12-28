@@ -480,6 +480,8 @@
           </select>
           <label class="lockbar"><input type="checkbox" id="cfgActionReturn"> 挥手、比心后提示自然放下手（实验）</label>
           <div class="hint">只调整本轮选中的回应动作。首段过短时提前到末包发送。收势写进同一条动作指令，效果以实际画面为准。</div>
+          <label class="lockbar"><input type="checkbox" id="cfgTwoPartActions"> 允许一轮分两段做动作（实验）</label>
+          <div class="hint">仅在同一条主问题明确要求两个不同动作时尝试，支持挥手、点头、比心。首段至少 15 字且语音达到 1.8 秒，第二段至少 5 字。可能增加一次语音合成。</div>
           <div class="msg" id="gestureLibraryMsg"></div>
           <div class="notice" style="margin-top:8px">
             <b>档案内容</b>
@@ -687,7 +689,7 @@ const DEFAULT_CONFIG = {
   opening: "和观众打个招呼，请大家发弹幕参与。",
   transition: "自然收尾当前主线，说明接下来要换到新主题，并用 1–2 句话把观众带过去；不要突然切断未完成的付费委托。",
   farewell: "快到下播时间：请大家下次再来，简单总结今天，礼貌告别。",
-  gestureProfile: 'closeup_emotional_female', actionTiming: 'lead', actionReturn: false,
+  gestureProfile: 'closeup_emotional_female', actionTiming: 'lead', actionReturn: false, twoPartActions: false,
   idleAutoTopic: true,
   idleDelay: 20,
   idleMicroInterval: 4,
@@ -866,6 +868,7 @@ function fillEditors() {
   if (el('cfgIdleMicroInterval')) el('cfgIdleMicroInterval').value = state.config.idleMicroInterval ?? 4;
   if (el('cfgIdleTopics')) el('cfgIdleTopics').value = state.config.idleTopics || '';
   el('cfgActionTiming').value = state.config.actionTiming === 'after_pcm' ? 'after_pcm' : 'lead';
+  el('cfgTwoPartActions').checked = state.config.twoPartActions === true;
   el('cfgActionReturn').checked = state.config.actionReturn === true;
   if (el('cfgGestureProfile')) el('cfgGestureProfile').value = state.config.gestureProfile || 'closeup_emotional_female';
   el('cfgEndTime').value = state.config.endTime;
@@ -898,6 +901,7 @@ function readConfigFromUI() {
   c.idleMicroInterval = Math.max(1, Math.min(60, Number(el('cfgIdleMicroInterval') && el('cfgIdleMicroInterval').value) || 4));
   c.idleTopics = el('cfgIdleTopics') ? el('cfgIdleTopics').value.trim() : '';
   c.actionTiming = el('cfgActionTiming').value === 'after_pcm' ? 'after_pcm' : 'lead';
+  c.twoPartActions = el('cfgTwoPartActions').checked === true;
   c.actionReturn = el('cfgActionReturn').checked === true;
   c.gestureProfile = el('cfgGestureProfile') ? (el('cfgGestureProfile').value || 'closeup_emotional_female') : 'closeup_emotional_female';
   c.endTime = Math.max(0, Number(el('cfgEndTime').value) || 0);
@@ -2221,12 +2225,15 @@ async function pollRealPlayback() {
 function finishRealPlaybackFromBackend(turnId, last) {
   if (!state.speaking || state.speaking.turnId !== turnId) return;
   const sentMs = Number(last && last.sent_ms) || 0;
-  const report = last.action_report;
-  if (report && report.status !== 'none') {
+  const first = last.action_report;
+  for (const [index, report] of [first, first?.second].entries()) {
+    if (!report || report.status === 'none') continue;
     const offset = report.offset_ms;
-    const timing = Number.isFinite(offset) ? `，相对语音首包 ${offset > 0 ? '+' : ''}${offset} ms` : '';
-    const outcome = ({sent:'指令已发送', failed:'发送失败', not_sent:'音频异常，未发动作', canceled:'发送前已取消'})[report.status] || '状态未知';
-    addLog(`[回应动作] ${outcome}${timing}${report.short_segment ? '（首段短，随末包发送）' : ''}`);
+    const timing = Number.isFinite(offset) ? `，相对本段语音首包 ${offset > 0 ? '+' : ''}${offset} ms` : '';
+    const outcome = ({sent:'指令已发送', failed:'发送失败', not_sent:'未发送', canceled:'发送前已取消', skipped:'已跳过'})[report.status] || '状态未知';
+    const reason = ({first_audio_short:'首段语音过短', too_few_words:'台词过短', part_too_long:'台词过长', viewer_withdrew:'同名观众撤回', repeated_action:'重复动作', first_unavailable:'第一段未通过', not_requested_together:'主问题未同时要求两个动作'})[report.reason];
+    const why = report.status === 'skipped' ? '，' + (reason || '台词或动作未通过校验') : '';
+    addLog(`[回应动作${first.second ? ' · 第' + (index+1) + '段' : ''}] ${outcome}${why}${timing}${report.short_segment ? '（随末包尝试）' : ''}`);
   }
   if (last.status === 'sent') {
     addLog(`[真实] 本轮音频已发送完毕，约 ${(sentMs / 1000).toFixed(1)} 秒。正在检查下一条弹幕或语音。`);
@@ -2446,7 +2453,7 @@ function finishRealTurn(focus, data, token) {
     song: false, songRequested, songAvailable, timings: data.timings,
   });
   state.idleSince = null; state.nextIdleAt = null; state.idleActionIdx = 0; state.idleActionShown = null;
-  addLog(`[真实] 第 ${state.turn} 轮开始播放：LLM ${data.timings && data.timings.llm_s}s / TTS ${data.timings && data.timings.tts_s}s / 音频 ${duration.toFixed(1)}s / 动作计划 ${data.action || "无回应动作"}`);
+  addLog(`[真实] 第 ${state.turn} 轮开始播放：LLM ${data.timings && data.timings.llm_s}s / TTS ${data.timings && data.timings.tts_s}s / 音频 ${duration.toFixed(1)}s / 动作计划 ${data.action || "无回应动作"}${data.action_report?.second?.motion ? " → " + data.action_report.second.motion : ""}`);
   if (songRequested || data.song) {
     addLog(`点歌请求已收到：预渲染曲库未接入（song_available=${songAvailable ? 'true' : 'false'}），未安排/未承诺播放。` + (data.song ? '（后端返回值异常，前端仍不承诺播放）' : ''));
   }

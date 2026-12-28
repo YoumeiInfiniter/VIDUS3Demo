@@ -200,7 +200,15 @@ def _focus_prompt(focus: dict, config: dict | None = None) -> str:
     return f"【当前焦点：{label}】\n{joined}{song_note}{trans_note}\n\n{instruction}"
 
 
-def _extract_strict_reply(data) -> tuple[dict | None, str | None]:
+TWO_PART_INSTRUCTIONS = """
+【可选的第二段】通常按原格式只回复一段。只有主焦点明确要求两个不同动作、确实需要两段话时，才在已有 JSON 顶层增加一个 followup 对象。不要输出数组或第三段。
+两段各自完整，第一段不能预告第二个动作。每段开头用第一人称说清本段动作，第一段至少 15 个字，第二段至少 5 个字，各不超过 56 字。只可选 wave、nod 或 motion 为“双手在胸前比心”。不靠历史、旁听或原话补做动作。拒绝或撤回时不要承诺执行。
+示例，主问题要求先挥手再比心时可输出
+{"say":"我先挥挥手，欢迎刚刚进来的新朋友们！","action_decision":"execute","action":"wave","emotion":"happy","song":false,"followup":{"say":"我再给你比个心，祝你今天开心！","action_decision":"execute","action":"none","motion":"双手在胸前比心"}}
+"""
+
+
+def _extract_strict_reply(data, *, two_part=False) -> tuple[dict | None, str | None]:
     """严格校验模型输出：必须 JSON 对象、字段类型正确、动作/情绪白名单、song 为布尔值。"""
     if not isinstance(data, dict):
         return None, "no_json_object"
@@ -218,6 +226,22 @@ def _extract_strict_reply(data) -> tuple[dict | None, str | None]:
         return None, f"json_parse_error: {type(e).__name__}"
     if not isinstance(obj, dict):
         return None, "not_json_object"
+    first, err = _parse_part(obj)
+    if first is None or not two_part or "followup" not in obj:
+        return first, err
+    extra = obj["followup"]
+    # A malformed optional part must not invalidate or expand the first reply.
+    allowed = {"say", "action_decision", "action", "motion", "gesture"}
+    if isinstance(extra, dict) and extra.keys() <= allowed and "action_decision" in extra:
+        followup, _ = _parse_part(extra)
+        if followup and not followup["action_sanitized"]:
+            first["followup"] = followup
+            return first, None
+    first["followup"] = None
+    return first, None
+
+
+def _parse_part(obj: dict) -> tuple[dict | None, str | None]:
     say = obj.get("say")
     if not isinstance(say, str) or not say.strip():
         return None, "invalid_say"

@@ -29,7 +29,7 @@ from pathlib import Path
 import websocket
 
 from llm_client import LLMClient
-from show_prompt import ACTION_TEXT, _extract_strict_reply, _room_rows
+from show_prompt import ACTION_TEXT, TWO_PART_INSTRUCTIONS, _extract_strict_reply, _room_rows
 from show_memory import ShowMemory, compose_messages
 from qwen_tts import synthesize_qwen, DEFAULT_KEY as TTS_KEY
 from volc_tts import synthesize_volc
@@ -198,7 +198,7 @@ def _sanitize_show_config(config) -> dict:
     keys = (
         "version", "roleLocked", "personality", "style", "redLines", "paidRules",
         "themeTitle", "mainline", "queue", "opening", "transition", "farewell",
-        "idleAutoTopic", "idleDelay", "idleTopics", "gestureProfile", "actionTiming", "actionReturn", "songAvailable",
+        "idleAutoTopic", "idleDelay", "idleTopics", "gestureProfile", "actionTiming", "actionReturn", "twoPartActions", "songAvailable",
     )
     out = {}
     for k in keys:
@@ -244,7 +244,7 @@ _REFUSAL = re.compile(
 _WITHDRAWN = re.compile(r"(?:更正[，, ]*)?(?:算了[，, ]*)?(?:取消|撤回|不用了|算了|停下|别做了)[吧啦。！ ]*")
 _PROMISE = re.compile(
     r"(?:^|[，。！,! ])(?:好[呀啊的啦]?[，,！ ]*)?"
-    r"(?:我(?:这就|来|现在|就)?|跟你|给你|给大家)(?:给大家|给你|跟你)?"
+    r"(?:我(?:这就|来|现在|就|先|再)?|跟你|给你|给大家)(?:给大家|给你|跟你)?"
     + _ACTION_WORD
 )
 
@@ -255,7 +255,49 @@ def _declines_action(text: str) -> bool:
     return bool(_REFUSAL.search(normal) or _WITHDRAWN.fullmatch(normal.strip()))
 
 
-def _action_veto(focus: dict, say: str, target: str) -> str:
+# Limit two-part replies to easy-to-audit hand gestures and nods. User text
+# may veto a model selection, never construct a motion or its timing.
+_PAIR_MOTIONS = (ACTION_TEXT["wave"], ACTION_TEXT["nod"], "双手在胸前比心")
+_PAIR_WORDS = ("挥挥手|挥手|挥个手", "点点头|点头|点个头", "比个心|比心")
+_PAIR_MIN_FIRST_S = 1.8
+
+
+def _pair_matches(say: str, motion: str) -> bool:
+    if motion not in _PAIR_MOTIONS:
+        return False
+    index = _PAIR_MOTIONS.index(motion)
+    lead = r"^(?:好[啊呀的]?[，,！! ]*)?我(?:先|再|来|这就|现在)?(?:给你|给大家|跟你|向你|向大家)?(?:轻轻)?"
+    match = re.match(lead + "(?:" + _PAIR_WORDS[index] + ")", say)
+    return bool(match and not re.search(_ACTION_WORD + r"|[?？]|假如|如果|算了|撤回|取消|不用|别做", say[match.end():]))
+
+
+def _requested_pair_order(focus: dict, *motions: str) -> bool:
+    """Require a single primary message to mention these gestures in this order."""
+    for event in focus.get("events", []):
+        if not isinstance(event, dict):
+            continue
+        text = str(event.get("text", ""))
+        matches = []
+        for i, pattern in enumerate(_ACTION_FAMILIES[:3]):
+            match = re.search(pattern, text)
+            if match:
+                matches.append((match.start(), _PAIR_MOTIONS[i]))
+        ordered = tuple(m for _, m in sorted(matches))
+        if ordered[:len(motions)] == motions:
+            return True
+    return False
+
+
+def _withdraws_target(text: str, target: str, paired: bool) -> bool:
+    # Only an unambiguous cancellation of a different gesture is local to that gesture.
+    if paired and target in _PAIR_MOTIONS:
+        for i, words in enumerate(_PAIR_WORDS):
+            if re.fullmatch(r"(?:更正[，, ]*)?(?:别|不要|不用|取消)(?:再)?(?:" + words + r")了?[吧啦。！ ]*", text):
+                return target == _PAIR_MOTIONS[i]
+    return _declines_action(text)
+
+
+def _action_veto(focus: dict, say: str, target: str, *, paired=False) -> str:
     if _declines_action(say):
         return "spoken_refusal"
     promise = _PROMISE.search(say)
@@ -265,14 +307,14 @@ def _action_veto(focus: dict, say: str, target: str) -> str:
     primary = [e for e in (focus.get("events") or []) if isinstance(e, dict)]
     for e in primary:
         text = str(e.get("text", ""))
-        if _declines_action(text):
+        if _withdraws_target(text, target, paired):
             return "negative_request"
         if re.search(r"如果|假如|假设|转述|他说|她说|引用", text) and re.search(_ACTION_WORD, text):
             return "hypothetical_or_quote"
     # Only consider visible same-name corrections. Queue IDs are local hints,
     # not stable identities. A third party cannot revoke the selected request.
     for _, key, name, text in _room_rows(focus):
-        if name and _declines_action(text) and any(e.get("speaker") == name and key > e["id"] for e in primary):
+        if name and _withdraws_target(text, target, paired) and any(e.get("speaker") == name and key > e["id"] for e in primary):
             return "viewer_withdrew"
     return ""
 
@@ -354,6 +396,25 @@ def _default_voice_id(voice_file):
         return "longanhuan_v3.1"
 
 
+class _ReplyPart:
+    def __init__(self, say: str, motion: str, parsed: dict, config: dict):
+        self.say = say
+        self.motion = motion
+        self.gesture_id = parsed["gesture"]
+        self.sent_at = None
+        self.first_pcm_at = None
+        self.report = {"status": "none"}
+        if motion:
+            delayed = config.get("actionTiming") == "after_pcm"
+            relax = config.get("actionReturn") is True and (
+                motion == ACTION_TEXT["wave"] or bool(re.fullmatch(
+                    r"(?:左手|右手|单手|双手)?(?:在胸前)?(?:轻轻|轻轻地)?(?:挥动|挥挥手|挥手|比个?心)", motion)))
+            if relax:
+                self.motion += "，随后缓缓放下手，放松肩膀，看向镜头"
+            self.report = {"status": "pending", "timing": "after_pcm" if delayed else "lead",
+                           "return_hint": relax, "offset_ms": None}
+
+
 class _TurnContext:
     def __init__(self, session, *, turn_id, request_id, generation, focus, config, seq_no):
         self.session = session
@@ -368,13 +429,25 @@ class _TurnContext:
         self.waiter: concurrent.futures.Future | None = None
         self.user_prompt = ""
         self.say = ""
-        self.action_text = ""
-        self.action_report = {"status": "none"}
-        self.action_sent_at = None
-        self.first_pcm_at = None
-        self.gesture_id = ""
+        self.first: _ReplyPart | None = None
+        self.second: _ReplyPart | None = None
+        self.skip_second = ""
         self.audio_duration_s = 0.0
         self.started_mono = 0.0
+
+    @property
+    def action_report(self):
+        report = dict(self.first.report)
+        if self.second:
+            report["second"] = dict(self.second.report, motion=self.second.motion, say=self.second.say)
+        elif self.skip_second:
+            report["second"] = {"status": "skipped", "reason": self.skip_second}
+        return report
+
+    def finish_actions(self, status):
+        for part in (self.first, self.second):
+            if part and part.report["status"] == "pending":
+                part.report["status"] = "canceled" if status == "interrupted" else "not_sent"
 
 
 class _Session:
@@ -628,11 +701,15 @@ class LiveEngine:
                 "## 主要回合",
                 "",
             ]
-            outcomes = {r.get("turn_id"): r["action_report"]["status"] for r in rows
+            outcomes = {r.get("turn_id"): r["action_report"] for r in rows
                         if r.get("event") == "playback_end" and r.get("action_report")}
             for t in turns:
-                outcome = outcomes.get(t.get("turn_id"), (t.get("action_report") or {}).get("status", "unknown"))
+                report = outcomes.get(t.get("turn_id"), t.get("action_report") or {})
+                outcome = report.get("status", "unknown")
                 lines.append(f"- [{t.get('ts')}] {t.get('kind')}：{str(t.get('say') or '')[:120]}（动作计划：{t.get('action') or '—'}；发送：{outcome}；来源：{t.get('action_source') or '—'}）")
+                if report.get("second"):
+                    second = report["second"]
+                    lines.append(f"  - 第二段动作计划 {second.get('motion') or '—'}，发送 {second['status']} {second.get('reason', '')}")
             (folder / "summary.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
         except Exception:
             pass
@@ -1283,7 +1360,8 @@ class LiveEngine:
                 if reply_ctx is not None:
                     if not self._ctx_valid_locked(reply_ctx):
                         return False, "turn_canceled", True
-                    if reply_ctx.first_pcm_at is not None and (session.playback or {}).get("context") is not reply_ctx:
+                    if (reply_ctx.first.first_pcm_at is not None
+                            and (session.playback or {}).get("context") is not reply_ctx):
                         return False, "playback_replaced", True
                 if ws is None or session.ws is not ws or session.closed:
                     return False, "ws_closed", False
@@ -2737,7 +2815,7 @@ class LiveEngine:
             "turn_id": ctx.turn_id, "action": text, "error": None if sent else err,
         })
 
-    def _reply_action(self, ctx: _TurnContext, parsed: dict, say: str) -> tuple[str, str]:
+    def _reply_action(self, ctx: _TurnContext, parsed: dict, say: str, *, paired=False) -> tuple[str, str]:
         """Resolve a single explicit model choice, or return no reply frame."""
         session = ctx.session
         profile = session.gesture_profile
@@ -2766,38 +2844,60 @@ class LiveEngine:
             motion = ACTION_TEXT[key]
             source = "action_key"
 
-        veto = avoid_reason(profile, motion) or _action_veto(ctx.focus, say, motion)
+        veto = avoid_reason(profile, motion) or _action_veto(ctx.focus, say, motion, paired=paired)
         if veto:
             return "", veto
         if gid:
             now = self._clock()
             if now - session.gesture_last.get(gid, -1e9) < float(gesture.get("cooldown_s") or 20):
                 return "", "cooldown"
-            ctx.gesture_id = gid
         return motion, source
 
-    def _send_reply_action(self, ctx: _TurnContext) -> tuple[bool, str, bool]:
+    def _plan_second(self, ctx: _TurnContext, first_motion: str, extra: dict | None) -> tuple[_ReplyPart | None, str]:
+        if not extra:
+            return None, "invalid_part"
+        if not first_motion:
+            return None, "first_unavailable"
+        say, _ = _sanitize_public_say(extra["say"])
+        motion, source = self._reply_action(ctx, extra, say, paired=True)
+        if not motion:
+            # Preserve a genuine refusal, but never a promise whose motion was vetoed.
+            if (source in ("decline", "cancel") and _declines_action(say) and not _PROMISE.search(say)
+                    and not re.search(_PAIR_WORDS[_PAIR_MOTIONS.index(first_motion)], say)):
+                return _ReplyPart(say, "", extra, ctx.config), ""
+            return None, source
+        if motion == first_motion:
+            return None, "repeated_action"
+        if not _pair_matches(say, motion):
+            return None, "second_mismatch"
+        if len(re.findall(r"\w", ctx.first.say)) < 15 or len(re.findall(r"\w", say)) < 5:
+            return None, "too_few_words"
+        if not _requested_pair_order(ctx.focus, first_motion, motion):
+            return None, "not_requested_together"
+        return _ReplyPart(say, motion, extra, ctx.config), ""
+
+    def _send_reply_action(self, ctx: _TurnContext, part: _ReplyPart) -> tuple[bool, str, bool]:
         session = ctx.session
         sent, err, stale = self._send_session_json(
             session,
             lambda live_id, conn_id, seq: {
                 "type": 9, "live_id": live_id, "conn_id": conn_id, "seq_id": seq,
-                "payload": {"text_msg": {"msg_id": f"action-{uuid.uuid4().hex[:12]}", "content": ctx.action_text, "timestamp": int(time.time() * 1000)}},
+                "payload": {"text_msg": {"msg_id": f"action-{uuid.uuid4().hex[:12]}", "content": part.motion, "timestamp": int(time.time() * 1000)}},
             },
             expected_generation=ctx.generation, reply_ctx=ctx,
         )
         if sent:
-            ctx.action_sent_at = self._clock()
-            if ctx.gesture_id:
-                session.gesture_last[ctx.gesture_id] = ctx.action_sent_at
-        ctx.action_report["status"] = "sent" if sent else "canceled" if stale else "failed"
+            part.sent_at = self._clock()
+            if part.gesture_id:
+                session.gesture_last[part.gesture_id] = part.sent_at
+        part.report["status"] = "sent" if sent else "canceled" if stale else "failed"
         return sent, err, stale
 
-    def _send_reply_start(self, ctx: _TurnContext, action_gap: float) -> dict | None:
-        session, say = ctx.session, ctx.say
+    def _send_reply_start(self, ctx: _TurnContext, part: _ReplyPart, action_gap: float) -> dict | None:
+        session, say = ctx.session, part.say
         if action_gap:
             ctx.stage = "send_action"
-            sent, err, stale = self._send_reply_action(ctx)
+            sent, err, stale = self._send_reply_action(ctx, part)
             if not sent:
                 return self._canceled_result(ctx) if stale else {"ok": False, "error": f"send action failed: {err}", "status": "send_failed", "session_id": session.session_id, "turn_id": ctx.turn_id, "request_id": ctx.request_id}
             self._sleep(action_gap)
@@ -2815,27 +2915,27 @@ class LiveEngine:
         if not sent:
             return self._canceled_result(ctx) if stale else {"ok": False, "error": f"send text failed: {err}", "status": "send_failed", "session_id": session.session_id, "turn_id": ctx.turn_id, "request_id": ctx.request_id}
 
-    def _pace_pcm(self, ctx: _TurnContext, interval: float, last_chunk: bool) -> None:
-        """借用包间等待发动作。只在首段内调度，不延长短句或跨轮补发。"""
+    def _pace_pcm(self, ctx: _TurnContext, part: _ReplyPart, interval: float, last_chunk: bool) -> None:
+        """借用包间等待发动作。只在当前台词段内调度，不延长短句或跨轮补发。"""
         now = self._clock()
-        if ctx.first_pcm_at is None:
-            ctx.first_pcm_at = now
-        report = ctx.action_report
+        if part.first_pcm_at is None:
+            part.first_pcm_at = now
+        report = part.report
         if report["status"] == "pending":
-            remaining = ctx.first_pcm_at + REPLY_ACTION_DELAY_S - now
+            remaining = part.first_pcm_at + REPLY_ACTION_DELAY_S - now
             if last_chunk or remaining <= interval:
                 report["short_segment"] = last_chunk and remaining > 0
                 if remaining > 0 and not last_chunk:
                     self._sleep(remaining)
-                sent, err, stale = self._send_reply_action(ctx)
+                sent, err, stale = self._send_reply_action(ctx, part)
                 if not sent:
                     if stale:
                         return
                     # 已有音频发出，终止余下口播并显式报告失败，不重试旧动作。
                     raise RuntimeError(f"send action failed: {err}")
                 interval = max(0.0, now + interval - self._clock())
-        if ctx.action_sent_at is not None and report["offset_ms"] is None:
-            report["offset_ms"] = round((ctx.action_sent_at - ctx.first_pcm_at) * 1000, 1)
+        if part.sent_at is not None and report["offset_ms"] is None:
+            report["offset_ms"] = round((part.sent_at - part.first_pcm_at) * 1000, 1)
         if not last_chunk and interval > 0:
             self._sleep(interval)
 
@@ -2852,6 +2952,9 @@ class LiveEngine:
             session.memory, focus, ctx.config, getattr(session, "gesture_profile", None))
         if not self._ctx_valid(ctx):
             return self._canceled_result(ctx)
+        two_part = self._streaming_tts and ctx.config.get("twoPartActions") is True
+        if two_part:
+            messages[0]["content"] += TWO_PART_INSTRUCTIONS
         if refs:
             self._log_live({"event": "memory_recall", "session_id": session.session_id,
                             "turn": ctx.seq_no, "turn_id": ctx.turn_id,
@@ -2862,7 +2965,7 @@ class LiveEngine:
         status, data, llm_s, _raw = llm.chat(messages, max_tokens=420, temperature=0.85)
         if not self._ctx_valid(ctx):
             return self._canceled_result(ctx)
-        parsed, err = _extract_strict_reply(data)
+        parsed, err = _extract_strict_reply(data, two_part=two_part)
         bad = status != 200 or parsed is None
         if bad:
             retryable = status in RETRYABLE_STATUS or status == 200
@@ -2882,7 +2985,7 @@ class LiveEngine:
             if not self._ctx_valid(ctx):
                 return self._canceled_result(ctx)
             status, data = status2, data2
-            parsed, err = _extract_strict_reply(data)
+            parsed, err = _extract_strict_reply(data, two_part=two_part)
         if status != 200 or parsed is None:
             # 模型连续给出非 JSON 的纯文本时，保留为 say（仅当不含花括号、避免坏 JSON 进 TTS）；动作/情绪/歌曲用默认值
             if status == 200 and parsed is None:
@@ -2904,10 +3007,18 @@ class LiveEngine:
             return {"ok": False, "error": f"DeepSeek failed/rejected (status {status})", "status": "llm_failed", "validation_error": err, "session_id": session.session_id, "turn_id": ctx.turn_id, "request_id": ctx.request_id}
         say, say_sanitized = _sanitize_public_say(parsed["say"])
         emotion = parsed["emotion"]
-        action_text, action_source = self._reply_action(ctx, parsed, say)
+        paired = "followup" in parsed
+        action_text, action_source = self._reply_action(ctx, parsed, say, paired=paired)
+        # A single label cannot fulfill two distinct promises within one part.
+        if (action_text and _PROMISE.search(say)
+                and sum(bool(re.search(p, say)) for p in _ACTION_FAMILIES[:3]) > 1):
+            action_text, action_source = "", "multiple_promises"
+        if paired and action_text and not (_pair_matches(say, action_text) and _requested_pair_order(focus, action_text)):
+            action_text, action_source = "", "first_mismatch"
         action_key = parsed["action"] if action_text else "none"
         # Resolve before synthesis so voice, subtitle and committed history agree.
-        replaced = not action_text and _unfulfilled_promise(focus, say)
+        replaced = not action_text and (action_source == "multiple_promises" or _unfulfilled_promise(focus, say) or (
+            paired and not _declines_action(say) and re.search(_ACTION_WORD, say) is not None))
         if replaced:
             say = "这个动作我先不做啦。"
         decision = parsed["action_decision"]
@@ -2926,18 +3037,11 @@ class LiveEngine:
                         "motion": action_text, "say_replaced": replaced})
         if say_sanitized:
             self._log_live({"event": "say_sanitized_internal_terms", "session_id": session.session_id, "live_id": session.live_id, "turn_id": ctx.turn_id})
+        ctx.first = _ReplyPart(say, action_text, parsed, ctx.config)
         ctx.say = say
-        if action_text:
-            delayed = ctx.config.get("actionTiming") == "after_pcm"
-            # 只对明确的空手手势补收势，不拼接持物、待机或其他自由描述。
-            relax = ctx.config.get("actionReturn") is True and (
-                action_text == ACTION_TEXT["wave"] or bool(re.fullmatch(
-                    r"(?:左手|右手|单手|双手)?(?:在胸前)?(?:轻轻|轻轻地)?(?:挥动|挥挥手|挥手|比个?心)", action_text)))
-            if relax:
-                action_text += "，随后缓缓放下手，放松肩膀，看向镜头"
-            ctx.action_report = {"status": "pending", "timing": "after_pcm" if delayed else "lead",
-                                 "return_hint": relax, "offset_ms": None}
-        ctx.action_text = action_text
+        if paired:
+            ctx.second, ctx.skip_second = self._plan_second(ctx, action_text, parsed["followup"])
+        action_text = ctx.first.motion
         text_blob = " ".join(str(e.get("text", "")) for e in (focus.get("events") or []) if isinstance(e, dict))
         song_requested = bool(focus.get("song_requested")) or bool(re.search(r"唱.*歌|点歌|唱歌", text_blob))
         song_available = SONG_AVAILABLE
@@ -2988,8 +3092,8 @@ class LiveEngine:
             if not sent:
                 self._log_live({"event": "type7_before_turn_failed", "session_id": session.session_id, "live_id": session.live_id, "turn_id": ctx.turn_id, "error": err})
 
-        action_gap = 0.08 if ctx.action_report.get("timing") == "lead" else 0.0
-        failure = self._send_reply_start(ctx, action_gap)
+        action_gap = 0.08 if ctx.first.report.get("timing") == "lead" else 0.0
+        failure = self._send_reply_start(ctx, ctx.first, action_gap)
         if failure:
             return failure
         total_to_play_s = round(self._clock() - t0, 2)
@@ -2998,8 +3102,8 @@ class LiveEngine:
             "turn": ctx.seq_no,
             "say": say,
             "action": action_text,
-            "action_report": dict(ctx.action_report),
-            "action_voice_sync": ("action_after_first_pcm" if ctx.action_report["status"] == "pending"
+            "action_report": ctx.action_report,
+            "action_voice_sync": ("action_after_first_pcm" if ctx.first.report["status"] == "pending"
                                   else "action_and_text_sent_just_before_first_pcm" if action_text else "none"),
             "action_key": action_key,
             "action_decision": parsed["action_decision"],
@@ -3055,7 +3159,9 @@ class LiveEngine:
             return self._canceled_result(ctx)
         self._cleanup_tts_dir()
         voice = self._voice_id_fn(self._voice_file)
-        segments = _split_say_segments(say)
+        if ctx.second and max(len(say), len(ctx.second.say)) > 56:
+            ctx.second, ctx.skip_second = None, "part_too_long"
+        segments = [say, ctx.second.say] if ctx.second else _split_say_segments(say)
         if not segments:
             return {"ok": False, "error": "empty TTS segments", "status": "tts_failed", "session_id": session.session_id, "turn_id": ctx.turn_id, "request_id": ctx.request_id}
 
@@ -3084,9 +3190,14 @@ class LiveEngine:
         if not first_pcm:
             return {"ok": False, "error": "empty TTS PCM", "status": "tts_failed", "session_id": session.session_id, "turn_id": ctx.turn_id, "request_id": ctx.request_id}
         first_duration = len(first_pcm) / 2 / 24.0 / 1000.0
+        if ctx.second and ctx.second.motion and first_duration < _PAIR_MIN_FIRST_S:
+            ctx.second, ctx.skip_second = None, "first_audio_short"
+            segments = [say]
+        if ctx.second:
+            ctx.say = say = ctx.first.say + ctx.second.say
 
-        action_gap = 0.05 if ctx.action_report.get("timing") == "lead" else 0.0
-        failure = self._send_reply_start(ctx, action_gap)
+        action_gap = 0.05 if ctx.first.report.get("timing") == "lead" else 0.0
+        failure = self._send_reply_start(ctx, ctx.first, action_gap)
         if failure:
             return failure
         rest_chars = sum(len(x) for x in segments[1:])
@@ -3099,8 +3210,8 @@ class LiveEngine:
             "turn": ctx.seq_no,
             "say": say,
             "action": action_text,
-            "action_report": dict(ctx.action_report),
-            "action_voice_sync": ("action_after_first_pcm" if ctx.action_report["status"] == "pending"
+            "action_report": ctx.action_report,
+            "action_voice_sync": ("action_after_first_pcm" if ctx.first.report["status"] == "pending"
                                   else "action_and_text_sent_just_before_first_pcm" if action_text else "none"),
             "action_key": action_key,
             "action_decision": parsed["action_decision"],
@@ -3210,7 +3321,7 @@ class LiveEngine:
                 "streaming_tts": True,
             })
 
-        def _send_block(pcm: bytes) -> bool:
+        def _send_block(pcm: bytes, part: _ReplyPart) -> bool:
             nonlocal sent, status, error
             for offset in range(0, len(pcm), chunk_bytes):
                 if not self._ctx_valid(ctx):
@@ -3226,7 +3337,7 @@ class LiveEngine:
                 with self._lock:
                     if session.playback is playback:
                         playback["sent_bytes"] = sent
-                self._pace_pcm(ctx, interval, offset + chunk_bytes >= len(pcm))
+                self._pace_pcm(ctx, part, interval, offset + chunk_bytes >= len(pcm))
             return True
 
         producer_thread = None
@@ -3237,7 +3348,8 @@ class LiveEngine:
                     producer_thread.start()
                 else:
                     seg_q.put(_END)
-                if _send_block(first_pcm):
+                if _send_block(first_pcm, ctx.first):
+                    first_end = self._clock()
                     while True:
                         if not self._ctx_valid(ctx):
                             status = "interrupted"
@@ -3262,7 +3374,26 @@ class LiveEngine:
                             "turn_id": ctx.turn_id, "segment_chars": len(seg), "segment_audio_s": round(seg_d, 3),
                             "tts_s": seg_tts_s,
                         })
-                        if not _send_block(pcm):
+                        if ctx.second:
+                            # A synthesized segment is not permission to send it. Check the
+                            # turn again and release its subtitle only at this boundary.
+                            if not self._ctx_valid(ctx):
+                                status = "interrupted"
+                                break
+                            gap = 0.05 if ctx.second.report.get("timing") == "lead" else 0.0
+                            # The final packet was sent without its usual inter-packet wait.
+                            # Count the lead time inside that wait, not on top of it.
+                            tail = ((len(first_pcm) - 1) % chunk_bytes + 1) / chunk_bytes
+                            remaining = interval * tail - gap - (self._clock() - first_end)
+                            if remaining > 0:
+                                self._sleep(remaining)
+                            failure = self._send_reply_start(ctx, ctx.second, gap)
+                            if failure:
+                                if not self._ctx_valid(ctx):
+                                    status = "interrupted"
+                                    break
+                                raise RuntimeError(failure["error"])
+                        if not _send_block(pcm, ctx.second or ctx.first):
                             break
             if status == "starting":
                 status = "sent"
@@ -3282,14 +3413,13 @@ class LiveEngine:
                 if final_status == "sent" and valid_now:
                     session.completed_turns += 1
                     session.last_turn = {
-                        "turn": ctx.seq_no, "say": ctx.say, "action": ctx.action_text,
+                        "turn": ctx.seq_no, "say": ctx.say, "action": ctx.first.motion,
                         "audio_duration_s": round(actual_duration, 3), "status": "sent",
                         "sent_bytes": sent, "total_bytes": total_pcm_bytes, "streaming_tts": True,
                     }
                 else:
                     final_status = "interrupted"
-            if ctx.action_report["status"] == "pending":
-                ctx.action_report["status"] = "canceled" if final_status == "interrupted" else "not_sent"
+            ctx.finish_actions(final_status)
             self._remember_playback(ctx, final_status)
             if session.playback is playback:
                 playback["status"] = final_status
@@ -3298,7 +3428,7 @@ class LiveEngine:
                 playback["ended_mono"] = self._clock()
                 playback["error"] = error or None
                 session.last_playback = {
-                    "action_report": dict(ctx.action_report),
+                    "action_report": ctx.action_report,
                     "turn_id": ctx.turn_id, "status": final_status, "sent_bytes": sent,
                     "total_bytes": total_pcm_bytes, "ended_mono": playback["ended_mono"],
                     "sent_ms": round(sent / 2 / 24.0, 1), "error": error or None,
@@ -3306,7 +3436,7 @@ class LiveEngine:
                 if final_status in ("sent", "interrupted", "interrupted_after_send", "error"):
                     session.playback = None
         self._log_live({
-            "action_report": dict(ctx.action_report),
+            "action_report": ctx.action_report,
             "event": "playback_end", "session_id": session.session_id, "live_id": session.live_id,
             "turn_id": ctx.turn_id, "request_id": ctx.request_id, "playback_status": final_status,
             "sent_bytes": sent, "total_bytes": total_pcm_bytes,
@@ -3351,7 +3481,7 @@ class LiveEngine:
                     with self._lock:
                         if session.playback is playback:
                             playback["sent_bytes"] = sent
-                    self._pace_pcm(ctx, interval, offset + chunk_bytes >= len(pcm))
+                    self._pace_pcm(ctx, ctx.first, interval, offset + chunk_bytes >= len(pcm))
                 if status == "starting":
                     # 所有 PCM 已发完：保留尾部缓冲，不把“已发送”当作“观众已听清”
                     status = "sent"
@@ -3372,14 +3502,13 @@ class LiveEngine:
                     # 仅在仍属当前有效会话且完整发送后写入已说历史
                     session.completed_turns += 1
                     session.last_turn = {
-                        "turn": ctx.seq_no, "say": ctx.say, "action": ctx.action_text,
+                        "turn": ctx.seq_no, "say": ctx.say, "action": ctx.first.motion,
                         "audio_duration_s": round(audio_duration, 3), "status": "sent",
                         "sent_bytes": sent, "total_bytes": len(pcm),
                     }
                 else:
                     final_status = "interrupted"
-            if ctx.action_report["status"] == "pending":
-                ctx.action_report["status"] = "canceled" if final_status == "interrupted" else "not_sent"
+            ctx.finish_actions(final_status)
             self._remember_playback(ctx, final_status)
             if session.playback is playback:
                 playback["status"] = final_status
@@ -3387,7 +3516,7 @@ class LiveEngine:
                 playback["ended_mono"] = self._clock()
                 playback["error"] = error or None
                 session.last_playback = {
-                    "action_report": dict(ctx.action_report),
+                    "action_report": ctx.action_report,
                     "turn_id": ctx.turn_id, "status": final_status, "sent_bytes": sent,
                     "total_bytes": len(pcm), "ended_mono": playback["ended_mono"],
                     "sent_ms": round(sent / 2 / 24.0, 1), "error": error or None,
@@ -3395,7 +3524,7 @@ class LiveEngine:
                 if final_status in ("sent", "interrupted", "interrupted_after_send", "error"):
                     session.playback = None
         self._log_live({
-            "action_report": dict(ctx.action_report),
+            "action_report": ctx.action_report,
             "event": "playback_end", "session_id": session.session_id, "live_id": session.live_id,
             "turn_id": ctx.turn_id, "request_id": ctx.request_id, "playback_status": final_status,
             "sent_bytes": sent, "total_bytes": len(pcm),

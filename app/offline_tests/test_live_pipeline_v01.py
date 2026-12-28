@@ -1085,9 +1085,9 @@ class B2BackendTests(EngineTestBase):
         self.assertIn('"event": "playback_end"', log_txt)
         eng.stop("done", session_id=sid)
 
-    def _timed_action(self, config, *, streaming=True, size=19200, hook=None, reply=None):
+    def _timed_action(self, config, *, streaming=True, size=19200, hook=None, reply=None, focus=None, tts=None):
         reply = reply or dict(say="好，我挥挥手！", action_decision="execute", action="wave")
-        eng, vidu, _, tts, _ = self.make(llm=FakeLLM(reply=reply), tts=FakeTTS(pcm_bytes=size),
+        eng, vidu, llm, tts, _ = self.make(llm=FakeLLM(reply=reply), tts=tts or FakeTTS(pcm_bytes=size),
                                         streaming_tts=streaming, thinking_action=False,
                                         pcm_chunk_interval=0.1, pcm_chunk_bytes=4800, pcm_tail_chunks=0)
         sid = eng.start(request_id="s", client_id="page")["session_id"]
@@ -1110,9 +1110,11 @@ class B2BackendTests(EngineTestBase):
         eng._sleep = sleep
         vidu.on_ws_send_json = lambda ws, msg: record(msg["type"])
         vidu.on_ws_send_binary = lambda ws, data: record("pcm")
-        res = eng.turn(dict(kind="normal", events=[dict(speaker="甲", text="打个招呼")]),
+        res = eng.turn(focus or dict(kind="normal", events=[dict(speaker="甲", text="打个招呼")]),
                        config, session_id=sid, request_id="req", turn_id="t")
         returned.set()
+        self.assertEqual(len(llm.calls), 1)
+        self.assertEqual("followup" in llm.calls[0][0]["content"], streaming and config.get("twoPartActions") is True)
         self.assertTrue(res["ok"], res)
         self.assertTrue(wait_until(lambda: eng.playback_state()["last"]))
         last = eng.playback_state()["last"]
@@ -1193,6 +1195,125 @@ class B2BackendTests(EngineTestBase):
             self.assertEqual(last["sent_bytes"], sent)
             self.assertFalse(any(r["frame"]["type"] == 9 for r in v.frames))
             self.assertEqual(eng.snapshot(private=True)["turns"], 0)
+
+    def _pair(self, *, primary=None, second=None, request="先挥手，再比心！", correction=None,
+              speaker="甲", config=None, **options):
+        focus = dict(kind="normal", events=[dict(speaker="甲", id=1, text=request)])
+        if correction:
+            focus["room"] = dict(mode="linked", now=4, events=[
+                dict(id=2, t=3, speaker=speaker, text=correction, kind="normal", status="pending")])
+        reply = dict(say="我先挥挥手，欢迎刚刚进来的新朋友们！", action_decision="execute", action="wave")
+        reply.update(primary or {})
+        reply["followup"] = second if second is not None else dict(
+            say="我再给你比个心，祝你今天开心！", action_decision="execute", motion="双手在胸前比心")
+        return self._timed_action({"twoPartActions": True} if config is None else config,
+                                  focus=focus, reply=reply, size=options.pop("size", 96000), **options)
+
+    def test_two_parts_bind_each_frame_to_its_own_audio_and_share_one_history_entry(self):
+        for timing in ("lead", "after_pcm"):
+            tts = FakeTTS(pcm_bytes=96000)
+            eng, v, res, last, trace = self._pair(config=dict(twoPartActions=True, actionTiming=timing,
+                                                             actionReturn=True), tts=tts)
+            self.assertEqual(last["status"], "sent")
+            self.assertEqual(res["segments"], 2)
+            frames = [r["frame"] for r in v.frames]
+            captions = [f["payload"]["text_msg"]["content"] for f in frames if f["type"] == 10]
+            moves = [f["payload"]["text_msg"]["content"] for f in frames if f["type"] == 9]
+            self.assertEqual(captions, [r["text"] for r in tts.calls])
+            self.assertEqual(res["say"], "".join(captions))
+            self.assertEqual(len(moves), 2)
+            self.assertTrue("挥" in moves[0] and "比心" in moves[1])
+            self.assertTrue(all("放下手" in m for m in moves))
+            self.assertFalse(any(f["type"] == 15 for f in frames))
+            history = eng._session.memory.export()["events"]
+            self.assertEqual([e["host"] for e in history], [res["say"]])
+            kinds = [k for k, _ in trace]
+            packet = [t for k, t in trace if k == "pcm"]
+            self.assertEqual(round((packet[20] - packet[0])*1000), 2000)
+            self.assertEqual([kinds[:i].count("pcm") for i, k in enumerate(kinds) if k == 10], [0, 20])
+            self.assertEqual([kinds[:i].count("pcm") for i, k in enumerate(kinds) if k == 9],
+                             [0, 20] if timing == "lead" else [2, 22])
+            report = last["action_report"]
+            for r in (report, report["second"]):
+                self.assertEqual(r["status"], "sent")
+                self.assertEqual(r["offset_ms"], -50 if timing == "lead" else 180)
+
+    def test_two_parts_require_explicit_streaming_opt_in(self):
+        for config, streaming in [({}, True), ({"twoPartActions": "true"}, True), ({"twoPartActions": True}, False)]:
+            _, v, res, last, _ = self._pair(config=config, streaming=streaming)
+            self.assertNotIn("比个心", res["say"])
+            self.assertNotIn("second", last["action_report"])
+            self.assertEqual(sum(r["frame"]["type"] == 9 for r in v.frames), 1)
+
+    def test_single_mode_does_not_voice_unfulfilled_first_or_second_promises(self):
+        for say in ("我先挥挥手，欢迎大家！", "我再给你比个心！"):
+            _, v, res, _, _ = self._pair(config={}, primary={"say": say}, correction="算了")
+            self.assertEqual(res["say"], "这个动作我先不做啦。")
+            self.assertFalse(any(r["frame"]["type"] == 9 for r in v.frames))
+        _, v, res, _, _ = self._pair(config={}, primary={"say": "我先挥挥手，再比个心！"})
+        self.assertEqual(res["say"], "这个动作我先不做啦。")
+        self.assertFalse(any(r["frame"]["type"] == 9 for r in v.frames))
+
+    def test_second_action_and_promise_removed_together(self):
+        heart = dict(say="我再给你比个心，祝你今天开心！", action_decision="execute", motion="双手在胸前比心")
+        for opts in [dict(size=81600), dict(primary=dict(say="我挥挥手！")),
+                     dict(request="请挥手"),
+                     dict(second=[heart]), dict(second=dict(heart, followup=heart)),
+                     dict(second=dict(heart, action_decision="none")), dict(second=dict(heart, action="nod")),
+                     dict(second=dict(heart, say="我不比心啦！")), dict(second=dict(heart, say="我再点个头！")),
+                     dict(second=dict(heart, say="我比心。")), dict(second=dict(heart, say="我比心，再挥手。")),
+                     dict(second=dict(heart, say="我再挥挥手！", motion="", action="wave")),
+                     dict(correction="更正，别比心了")]:
+            with self.subTest(opts=opts):
+                tts = FakeTTS(pcm_bytes=opts.get("size", 96000))
+                eng, v, res, last, _ = self._pair(**opts, tts=tts)
+                self.assertEqual(last["action_report"]["second"]["status"], "skipped")
+                self.assertEqual([c["text"] for c in tts.calls], [res["say"]])
+                self.assertNotIn("比个心", res["say"])
+                self.assertEqual([f["frame"]["type"] for f in v.frames if f["frame"]["type"] in (9, 10)], [9, 10])
+                self.assertEqual(eng._session.memory.export()["events"][-1]["host"], res["say"])
+
+    def test_second_refusal_withdrawal_and_other_viewer(self):
+        refusal = dict(say="比心我先不做啦。", action_decision="decline")
+        _, v, res, last, _ = self._pair(second=refusal)
+        self.assertEqual(last["action_report"]["second"]["status"], "none")
+        self.assertTrue(res["say"].endswith(refusal["say"]))
+        self.assertEqual([f["frame"]["type"] for f in v.frames if f["frame"]["type"] in (9,10)], [9,10,10])
+        _, _, _, last, _ = self._pair(correction="别比心了", speaker="乙")
+        self.assertEqual(last["action_report"]["second"]["status"], "sent")
+        for opts in [dict(correction="算了"), dict(correction="别挥手了"),
+                     dict(request="先比心再挥手"), dict(request="请比心"),
+                     dict(primary={"say":"我先点点头，欢迎刚刚进来的新朋友们！"}),
+                     dict(primary={"say":"我先挥挥手，再给大家比个心，欢迎各位！"})]:
+            _, v, res, _, _ = self._pair(**opts)
+            self.assertFalse(any(r["frame"]["type"] == 9 for r in v.frames))
+            self.assertEqual(res["say"], "这个动作我先不做啦。")
+
+    def test_two_parts_cancel_or_fail_without_completing_history(self):
+        for fault in ("interrupt", "first_action", "first_pcm", "second_tts", "second_action"):
+            def inject(kind, eng, sid, trace):
+                n = sum(k == "pcm" for k, _ in trace)
+                if fault == "interrupt" and kind == "pcm" and n == 19:
+                    eng._sleep = lambda dt: eng.interrupt(session_id=sid, turn_id="t")
+                if (fault == "first_action" and kind == 9 and n == 2 or
+                        fault == "first_pcm" and kind == "pcm" and n == 1 or
+                        fault == "second_action" and kind == 9 and n == 22):
+                    raise ConnectionError("offline send error")
+
+            tts = FakeTTS(pcm_bytes=96000)
+            def synth(fake, text, index):
+                if index == 1 and fault == "second_tts":
+                    raise RuntimeError("no second PCM")
+            tts.on_tts = synth
+            with self.subTest(fault=fault):
+                eng, v, _, last, _ = self._pair(config=dict(twoPartActions=True, actionTiming="after_pcm"),
+                                               tts=tts, hook=inject)
+                self.assertEqual(last["status"], "interrupted" if fault == "interrupt" else "error")
+                self.assertEqual(eng.snapshot(private=True)["turns"], 0)
+                self.assertFalse(any("比心" in str(r["frame"]) for r in v.frames if r["frame"]["type"] == 9))
+                self.assertEqual(sum(r["frame"]["type"] == 10 for r in v.frames), 2 if fault == "second_action" else 1)
+                self.assertEqual(last["action_report"]["second"]["status"],
+                                 {"interrupt":"canceled", "second_action":"failed"}.get(fault, "not_sent"))
 
     def _check_reply_action(self, focus, reply, expected="", *, streaming=True, thinking=False):
         llm = FakeLLM(reply=reply)

@@ -1756,6 +1756,26 @@ test('reply timing and return are independent and the log uses the matching play
   assert(s.logs.some(l => l.includes('指令已发送') && l.includes('+181 ms')));
 });
 
+test('two-part opt-in is independent and reports skipped second gestures', async () => {
+  const backend = makeRealBackend();
+  const p = makePage({fetch:backend.fetch});
+  await enterRealMode(p);
+  const s = p.state();
+  eq(p.call('readConfigFromUI').twoPartActions, false);
+  p.getEl('cfgTwoPartActions').checked = true;
+  p.click('btnSaveConfig');
+  s.events = [{id:1,t:0,speaker:'青',text:'先挥手再比心',kind:'normal',status:'pending'}];
+  await p.call('generateRealReply', p.call('selectFocus'));
+  const cfg = backend.state.turnCalls.at(-1).config;
+  eq(cfg.twoPartActions, true);
+  eq(cfg.actionReturn, false);
+  eq(cfg.actionTiming, 'lead');
+  const second = {status:'skipped',reason:'first_audio_short'};
+  p.call('finishRealPlaybackFromBackend', s.speaking.turnId, {status:'sent',action_report:{status:'sent',second}});
+  assert(s.logs.some(l => l.includes('第1段') && l.includes('指令已发送')));
+  assert(s.logs.some(l => l.includes('第2段') && l.includes('首段语音过短')));
+});
+
 test('save config shows feedback and idle auto-topic obeys saved switch', async () => {
   const p = makePage({});
   await p.flush(10);
