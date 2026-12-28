@@ -43,6 +43,42 @@ def _terms(text):
     return {w[i:i+2] for w in re.findall(r"\w+", text.lower()) for i in range(len(w)-1)}
 
 
+def _evidence_terms(text):
+    # Ignore common conversational glue when comparing facts or choosing a quote.
+    clean = CORRECTION.sub(" ", text)
+    return _terms(re.sub(r"一下|主播|直播间|刚才|之前|还记得|记得|什么|怎么|那个|这个|今天|我的|我是|其实|应该|不是|才是", " ", clean))
+
+
+def _subject(text):
+    # Narrow, explicit self-description cues. Nicknames alone don't tell us
+    # whether a message revises a name, an event or an unrelated preference.
+    if re.search(r"叫我(?!去|来|帮|把)|称呼我|我的昵称|我叫(?!车|外卖)", text):
+        return "name"
+    if re.search(r"(?:我|演出|上台).{0,6}带[^，。！？]{0,12}(?:手风琴|长笛|吉他|钢琴|小提琴|架子鼓|萨克斯|口琴|乐器)", text):
+        return "instrument"
+    return ""
+
+
+def _query_quote(original, saved, terms, limit):
+    """Prefer a better grounded span for this question without overwriting the digest."""
+    if not terms or original == saved:
+        return saved
+    best = saved
+    score = len(_terms(saved) & terms)
+    for clause in re.split(r"(?<=[。！？；\n])", original):
+        hits = _terms(clause) & terms
+        if len(hits) <= score:
+            continue
+        if len(clause) > limit:
+            first = min(clause.lower().find(t) for t in hits)
+            start = min(max(0, first - limit // 3), len(clause) - limit)
+            clause = clause[start:start+limit]
+            hits = _terms(clause) & terms
+        if len(hits) > score:
+            best, score = clause, len(hits)
+    return best
+
+
 def _excerpt(text, limit):
     if len(text) <= limit:
         return text
@@ -92,11 +128,25 @@ class ShowMemory:
     def _replace(self, owner, text):
         if not owner or not CORRECTION.search(text):
             return set()
-        # Conservative fallback for an explicit correction without a platform edit id.
-        for i in reversed(self._rows):
-            if self._rows[i]["owner"] == owner and i not in self._invalid:
-                return {i}
-        return set()
+        # Only the viewer's own words may identify the item to supersede.
+        # Tied or unsupported corrections keep the evidence, never discard by recency.
+        subject = _subject(text)
+        terms = _evidence_terms(text)
+        scores = {}
+        for i, row in self._rows.items():
+            if row["owner"] != owner or i in self._invalid:
+                continue
+            previous = row["inputs"][0]["text"]
+            if subject and _subject(previous) != subject:
+                continue
+            overlap = len(terms & _evidence_terms(previous))
+            if subject or overlap >= 2:
+                scores[i] = overlap
+        if not scores:
+            return set()
+        best = max(scores.values())
+        matches = {i for i, score in scores.items() if score == best}
+        return matches if len(matches) == 1 else set()
 
     def finish(self, seq, focus, config, status, say="", *, prompt=None):
         """Commit the terminal outcome once. Never keep an unsent assistant line."""
@@ -229,12 +279,15 @@ class ShowMemory:
                 score = 20*(i in anchors) + 10*bool(same) + min(8, overlap*2) + 2*bool(row.get("replaces"))
                 candidates.append((score, i, reason))
             refs = []
+            query = _evidence_terms(text[:500])
             for _, i, reason in sorted(candidates, reverse=True)[:2]:
                 r = self._rows[i]
                 note = self._notes.get(i) or _local(r)
                 refs.append(dict(source=i, reason=reason, topic=r["topic"][:60], stage=r["stage"],
-                                 speaker=r["inputs"][0]["speaker"], viewer_quote=note["viewer"],
-                                 host_quote=note["host"], delivery=r["status"], request=r["request"]))
+                                 speaker=r["inputs"][0]["speaker"],
+                                 viewer_quote=_query_quote(r["inputs"][0]["text"], note["viewer"], query, 80),
+                                 host_quote=_query_quote(r["host"], note["host"], query, 64),
+                                 delivery=r["status"], request=r["request"]))
             return recent, refs
 
 

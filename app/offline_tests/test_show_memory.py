@@ -19,6 +19,71 @@ def feed(memory, first, last):
 
 
 class SelectionTests(unittest.TestCase):
+    def test_name_change_preserves_separate_preference_inside_and_outside_window(self):
+        m = ShowMemory("A")
+        m.finish(1, focus("梨梨", "主播叫我小熊"), {}, "sent", "小熊你好")
+        m.finish(2, focus("梨梨", "生日蛋糕要芒果味"), {}, "sent", "收到")
+        correction = focus("梨梨", "更正，叫我小雄")
+        before = text(m, correction)
+        self.assertIn("芒果", before)
+        self.assertNotIn("小熊", before)
+        self.assertEqual(m.export()["invalid"], [])
+        m.finish(3, correction, {}, "sent", "小雄你好")
+        self.assertEqual(m.export()["invalid"], [1])
+        feed(m, 4, 11)
+        after = text(m, focus("梨梨", "我叫什么，蛋糕呢？"))
+        self.assertIn("芒果", after)
+        self.assertIn("小雄", after)
+        self.assertNotIn("小熊", after)
+
+    def test_unsupported_or_tied_correction_does_not_erase_latest_event(self):
+        for correction in ("口误，周二", "更正，叫我小齐"):
+            m = ShowMemory("A")
+            for i, name in enumerate(("小周", "小许"), 1):
+                m.finish(i, focus("观众", "叫我" + name), {}, "sent", "周二")
+            m.finish(3, focus("观众", correction), {}, "sent", "收到")
+            self.assertEqual(m.export()["invalid"], [])
+
+    def test_instrument_correction_does_not_replace_unrelated_music_comment(self):
+        m = ShowMemory("A")
+        m.finish(1, *scene(2))
+        m.finish(2, focus("小春", "主播的吉他弹得真好"), {}, "sent", "谢谢")
+        m.finish(3, *scene(10))
+        self.assertEqual(m.export()["invalid"], [1])
+
+    def test_explicit_correction_cannot_cross_viewer_ids(self):
+        m = ShowMemory("A")
+        m.finish(1, focus("阿布", "叫我小王", "a"), {}, "sent", "好")
+        m.finish(2, focus("阿布", "更正，叫我小李", "b"), {}, "sent", "好")
+        self.assertEqual(m.export()["invalid"], [])
+        self.assertIn("小王", text(m, focus("阿布", "叫我什么？", "a")))
+
+    def test_question_specific_quotes_keep_source_speaker_and_digest(self):
+        m = ShowMemory("A")
+        viewer = "今天真的特别紧张。" * 15 + "我姐姐坐第三排。"
+        host = "大家先别紧张，稳住。" * 12 + "今晚的暗号是橘子汽水。"
+        m.finish(1, focus("米米", viewer), {}, "sent", host)
+        feed(m, 2, 9)
+        self.assertTrue(m.settle_for_replay())
+        saved = m.export()["notes"]
+        recent, refs = m.recall(focus("米米", "我姐姐坐哪，暗号是什么？"), {})
+        self.assertEqual(len(recent), 12)
+        self.assertEqual(len(refs), 1)
+        self.assertEqual(refs[0]["viewer_quote"], "我姐姐坐第三排。")
+        self.assertEqual(refs[0]["host_quote"], "今晚的暗号是橘子汽水。")
+        self.assertEqual(saved, m.export()["notes"])
+
+    def test_long_unpunctuated_quote_is_bounded_and_verbatim(self):
+        m = ShowMemory("A")
+        line = "等一下" * 45 + "今晚的抽奖口令是吃西瓜" + "哈哈" * 60
+        m.finish(1, focus("小冰", "怎么参加"), {}, "sent", line)
+        feed(m, 2, 9)
+        _, refs = m.recall(focus("小冰", "刚才抽奖口令是什么？"), {})
+        quote = refs[0]["host_quote"]
+        self.assertIn("吃西瓜", quote)
+        self.assertIn(quote, line)
+        self.assertLessEqual(len(quote), 64)
+
     def test_curated_view_limits_and_transient_prompt(self):
         self._curated_view_limits_and_transient_prompt("clues")
 
