@@ -504,6 +504,16 @@
             <div><b>当前音色：</b><span id="voiceCurrentId">—</span></div>
             <div class="hint" id="voiceCurrentMeta"></div>
           </div>
+          <div id="qwenToneBox">
+            <label class="f" for="cfgToneMode">Qwen 语气规划（实验，下一轮生效）</label>
+            <select id="cfgToneMode">
+              <option value="off">原声 · 不加控制（默认）</option>
+              <option value="instruction">仅语气指令 · 用文字描述说法</option>
+              <option value="tag">仅语气标签 · 不加笑声</option>
+              <option value="tag_laugh">语气标签 · 允许一次轻笑</option>
+            </select>
+            <div class="hint">语气只用于合成，音色和语速不变。仅在模型明确选择轻松调侃且首段没有回应动作时允许轻笑。普通接话可保持原声。</div>
+          </div>
           <label class="f">使用已有音色</label>
           <select id="voiceExistingSelect"><option value="">（点击“刷新音色信息”加载）</option></select>
           <label class="f">或输入 voice_id</label>
@@ -689,7 +699,7 @@ const DEFAULT_CONFIG = {
   opening: "和观众打个招呼，请大家发弹幕参与。",
   transition: "自然收尾当前主线，说明接下来要换到新主题，并用 1–2 句话把观众带过去；不要突然切断未完成的付费委托。",
   farewell: "快到下播时间：请大家下次再来，简单总结今天，礼貌告别。",
-  gestureProfile: 'closeup_emotional_female', actionTiming: 'lead', actionReturn: false, twoPartActions: false,
+  gestureProfile: 'closeup_emotional_female', actionTiming: 'lead', actionReturn: false, twoPartActions: false, toneMode: 'off',
   idleAutoTopic: true,
   idleDelay: 20,
   idleMicroInterval: 4,
@@ -851,6 +861,9 @@ function loadStored() {
   el('timelineEnabled').checked = false;
   loadQueue([], '未载入（请到预设弹幕列表导入后载入）');
 }
+function validToneMode(value) {
+  return ['instruction','tag','tag_laugh'].includes(value) ? value : 'off';
+}
 function fillEditors() {
   el('scenarioEditor').value = JSON.stringify(scenarioPlain(), null, 2);
   el('cfgPersonality').value = state.config.personality;
@@ -868,6 +881,7 @@ function fillEditors() {
   if (el('cfgIdleMicroInterval')) el('cfgIdleMicroInterval').value = state.config.idleMicroInterval ?? 4;
   if (el('cfgIdleTopics')) el('cfgIdleTopics').value = state.config.idleTopics || '';
   el('cfgActionTiming').value = state.config.actionTiming === 'after_pcm' ? 'after_pcm' : 'lead';
+  el('cfgToneMode').value = validToneMode(state.config.toneMode);
   el('cfgTwoPartActions').checked = state.config.twoPartActions === true;
   el('cfgActionReturn').checked = state.config.actionReturn === true;
   if (el('cfgGestureProfile')) el('cfgGestureProfile').value = state.config.gestureProfile || 'closeup_emotional_female';
@@ -901,6 +915,7 @@ function readConfigFromUI() {
   c.idleMicroInterval = Math.max(1, Math.min(60, Number(el('cfgIdleMicroInterval') && el('cfgIdleMicroInterval').value) || 4));
   c.idleTopics = el('cfgIdleTopics') ? el('cfgIdleTopics').value.trim() : '';
   c.actionTiming = el('cfgActionTiming').value === 'after_pcm' ? 'after_pcm' : 'lead';
+  c.toneMode = validToneMode(el('cfgToneMode').value);
   c.twoPartActions = el('cfgTwoPartActions').checked === true;
   c.actionReturn = el('cfgActionReturn').checked === true;
   c.gestureProfile = el('cfgGestureProfile') ? (el('cfgGestureProfile').value || 'closeup_emotional_female') : 'closeup_emotional_female';
@@ -1033,6 +1048,7 @@ function setTtsVoiceMsg(text, cls = '') { const m = el('ttsVoiceMsg'); if (m) { 
 function setVoiceCloneMsg(text, cls = '') { const m = el('voiceCloneMsg'); if (m) { m.textContent = text; m.className = 'msg ' + cls; } }
 function updateVoiceProviderUI() {
   const prov = (el('voiceProvider') && el('voiceProvider').value) || 'qwen';
+  el('qwenToneBox').style.display = prov === 'qwen' ? '' : 'none';
   if (el('voiceVolcKeyBox')) el('voiceVolcKeyBox').style.display = prov === 'volcengine' ? '' : 'none';
   if (el('voiceVolcCloneBox')) el('voiceVolcCloneBox').style.display = prov === 'volcengine' ? '' : 'none';
   if (el('voiceQwenCloneBox')) el('voiceQwenCloneBox').style.display = prov === 'qwen' ? '' : 'none';
@@ -2454,6 +2470,15 @@ function finishRealTurn(focus, data, token) {
   });
   state.idleSince = null; state.nextIdleAt = null; state.idleActionIdx = 0; state.idleActionShown = null;
   addLog(`[真实] 第 ${state.turn} 轮开始播放：LLM ${data.timings && data.timings.llm_s}s / TTS ${data.timings && data.timings.tts_s}s / 音频 ${duration.toFixed(1)}s / 动作计划 ${data.action || "无回应动作"}${data.action_report?.second?.motion ? " → " + data.action_report.second.motion : ""}`);
+  if (Array.isArray(data.tone_plan) && data.tone_plan.some(p => p.reason !== 'off')) {
+    const styles = {curious:'好奇', empathetic:'共情', playful:'调侃', surprised:'惊讶', serious:'认真'};
+    const reasons = {provider:'服务商不适用', inline_cue:'原文含语音标记', refusal:'拒绝或撤回', serious_context:'严肃语境', unknown:'语气无效'};
+    const labels = data.tone_plan.map(p => {
+      if (p.mode === 'off') return reasons[p.reason] ? '原声（' + reasons[p.reason] + '）' : '原声';
+      return (p.mode === 'instruction' ? '指令' : '标签') + ' · ' + styles[p.tone] + (p.laugh ? '（首句轻笑）' : '');
+    });
+    addLog('[语气计划] ' + labels.join(' → '));
+  }
   if (songRequested || data.song) {
     addLog(`点歌请求已收到：预渲染曲库未接入（song_available=${songAvailable ? 'true' : 'false'}），未安排/未承诺播放。` + (data.song ? '（后端返回值异常，前端仍不承诺播放）' : ''));
   }

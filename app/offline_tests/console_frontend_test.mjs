@@ -1733,6 +1733,37 @@ test('voice admin panel loads current voice, switches id and uploads clone', asy
   assert(p.errors.length === 0, 'no JS errors: ' + p.errors.join('\n'));
 });
 
+test('Qwen tone planning stays independent of voice selection and public reply', async () => {
+  const backend = makeRealBackend({turn: body => ({ok:true, status:200, json: async () => ({
+    ok:true, session_id:body.session_id, turn_id:body.turn_id, request_id:body.request_id,
+    status:'playing', say:'你怎么也来了？', audio_duration_s:1,
+    tone_plan:[{mode:'tag',tone:'playful',laugh:true},{mode:'off',reason:'refusal'}],
+  })})});
+  const p = makePage({fetch:backend.fetch});
+  await enterRealMode(p);
+  const s = p.state();
+  eq(p.call('readConfigFromUI').toneMode,'off');
+  p.getEl('cfgToneMode').value = 'tag_laugh';
+  p.click('btnSaveConfig');
+  p.call('fillEditors');
+  eq(p.getEl('cfgToneMode').value, 'tag_laugh');
+  p.getEl('voiceProvider').value = 'volcengine';
+  p.call('updateVoiceProviderUI');
+  eq(p.getEl('qwenToneBox').style.display, 'none');
+  p.getEl('voiceProvider').value = 'qwen';
+  p.call('updateVoiceProviderUI');
+  eq(p.getEl('qwenToneBox').style.display, '');
+  s.events = [{id:1,t:0,speaker:'青',text:'我也在现场',kind:'normal',status:'pending'}];
+  await p.call('generateRealReply',p.call('selectFocus'));
+  const cfg = backend.state.turnCalls.at(-1).config;
+  eq(cfg.toneMode,'tag_laugh');
+  eq(cfg.twoPartActions,false);
+  eq(s.replies.at(-1).text,'你怎么也来了？');
+  assert(s.logs.some(l => l.includes('首句轻笑') && l.includes('拒绝或撤回')));
+  p.getEl('cfgToneMode').value = 'arbitrary';
+  eq(p.call('readConfigFromUI').toneMode,'off');
+});
+
 test('reply timing and return are independent and the log uses the matching playback result', async () => {
   const backend = makeRealBackend();
   const p = makePage({fetch:backend.fetch});

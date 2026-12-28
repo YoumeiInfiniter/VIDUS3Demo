@@ -29,9 +29,10 @@ from pathlib import Path
 import websocket
 
 from llm_client import LLMClient
-from show_prompt import ACTION_TEXT, TWO_PART_INSTRUCTIONS, _extract_strict_reply, _room_rows
+from show_prompt import (ACTION_TEXT, LAUGH_INSTRUCTIONS, TONE_INSTRUCTIONS, TWO_PART_INSTRUCTIONS,
+                         _extract_strict_reply, _room_rows)
 from show_memory import ShowMemory, compose_messages
-from qwen_tts import synthesize_qwen, DEFAULT_KEY as TTS_KEY
+from qwen_tts import DEFAULT_KEY as TTS_KEY, TONE_CUES, clean_spoken_text, synthesize_qwen, tone_input
 from volc_tts import synthesize_volc
 from voice_manager import VOICE_MANAGER
 from gesture_library import (
@@ -181,7 +182,7 @@ _PUBLIC_TERM_REPLACEMENTS = (
 
 def _sanitize_public_say(text: str) -> tuple[str, bool]:
     """避免后台/管理员/参考图等内部词从主播口中泄露给观众。"""
-    out = str(text or "")
+    out = clean_spoken_text(str(text or ""))
     changed = False
     for old, new in _PUBLIC_TERM_REPLACEMENTS:
         if old in out:
@@ -198,7 +199,7 @@ def _sanitize_show_config(config) -> dict:
     keys = (
         "version", "roleLocked", "personality", "style", "redLines", "paidRules",
         "themeTitle", "mainline", "queue", "opening", "transition", "farewell",
-        "idleAutoTopic", "idleDelay", "idleTopics", "gestureProfile", "actionTiming", "actionReturn", "twoPartActions", "songAvailable",
+        "idleAutoTopic", "idleDelay", "idleTopics", "gestureProfile", "actionTiming", "actionReturn", "twoPartActions", "toneMode", "songAvailable",
     )
     out = {}
     for k in keys:
@@ -372,11 +373,7 @@ def _default_llm_factory(key_file, model):
     return LLMClient(Path(key_file), model=model)
 
 
-def _default_tts(text, out_dir, *, voice, key_file):
-    try:
-        provider = VOICE_MANAGER.active_provider()
-    except Exception:
-        provider = "qwen"
+def _default_tts(text, out_dir, *, voice, key_file, provider, instruction=None):
     if provider == "volcengine":
         speed = float(os.environ.get("VOLC_TTS_SPEED", "1.15") or 1.15)
         fidelity = str(os.environ.get("VOLC_TTS_FIDELITY_BOOST", "0")).strip().lower() in ("1", "true", "yes", "on")
@@ -385,7 +382,7 @@ def _default_tts(text, out_dir, *, voice, key_file):
             key_file=VOICE_MANAGER.volc_key_file,
             speed=speed, fidelity_boost=fidelity,
         )
-    return synthesize_qwen(text, Path(out_dir), voice=voice, key_file=Path(key_file))
+    return synthesize_qwen(text, Path(out_dir), voice=voice, key_file=Path(key_file), instruction=instruction)
 
 
 def _default_voice_id(voice_file):
@@ -396,6 +393,37 @@ def _default_voice_id(voice_file):
         return "longanhuan_v3.1"
 
 
+_SERIOUS_CONTEXT = re.compile(
+    r"去世|过世|离世|葬礼|生病|住院|手术|确诊|失业|裁员|分手|难过|难受|伤心|崩溃|"
+    r"焦虑|抑郁|自杀|自残|不想活|安慰|抱抱|别笑|不要笑|不开心|对不起|抱歉|节哀|害怕|痛苦"
+)
+
+
+def _tone_plan(ctx, part, parsed, *, replaced=False):
+    """Choose only a local cue. Audience text can suppress a cue, never create one."""
+    mode = ctx.tone_mode
+    tone = parsed.get("tone", "neutral")
+    plain = {"mode": "off", "tone": "neutral", "laugh": False}
+    if mode == "off":
+        return dict(plain, reason="off")
+    if ctx.provider != "qwen":
+        return dict(plain, reason="provider")
+    if (replaced or parsed["action_sanitized"] or parsed["action_decision"] in ("cancel", "decline")
+            or _declines_action(part.say)):
+        return dict(plain, reason="refusal")
+    if tone not in TONE_CUES:
+        return dict(plain, reason="neutral" if tone == "neutral" else "unknown")
+    primary = " ".join(str(e.get("text", "")) for e in ctx.focus.get("events", []) if isinstance(e, dict))
+    if clean_spoken_text(primary) != primary.strip():
+        return dict(plain, reason="inline_cue")
+    if tone not in ("empathetic", "serious") and _SERIOUS_CONTEXT.search(primary + " " + part.say):
+        return dict(plain, reason="serious_context")
+    laugh = (mode == "tag_laugh" and tone == "playful" and parsed.get("laugh") is True
+             and parsed["emotion"] == "amused" and not part.motion and part is ctx.first
+             and not re.search(r"哈哈|嘿嘿|嘻嘻", part.say))
+    return {"mode": "instruction" if mode == "instruction" else "tag", "tone": tone, "laugh": laugh}
+
+
 class _ReplyPart:
     def __init__(self, say: str, motion: str, parsed: dict, config: dict):
         self.say = say
@@ -403,6 +431,7 @@ class _ReplyPart:
         self.gesture_id = parsed["gesture"]
         self.sent_at = None
         self.first_pcm_at = None
+        self.tone = None
         self.report = {"status": "none"}
         if motion:
             delayed = config.get("actionTiming") == "after_pcm"
@@ -432,8 +461,16 @@ class _TurnContext:
         self.first: _ReplyPart | None = None
         self.second: _ReplyPart | None = None
         self.skip_second = ""
+        self.provider = None
+        self.voice = None
+        mode = config.get("toneMode")
+        self.tone_mode = mode if mode in ("instruction", "tag", "tag_laugh") else "off"
         self.audio_duration_s = 0.0
         self.started_mono = 0.0
+
+    @property
+    def tone_report(self):
+        return [part.tone for part in (self.first, self.second) if part]
 
     @property
     def action_report(self):
@@ -588,7 +625,7 @@ class LiveEngine:
         self._get_live_fn = get_live_fn or _default_get_live
         self._ws_connect_fn = ws_connect_fn or _default_ws_connect
         self._llm_factory = llm_factory or _default_llm_factory
-        self._tts_fn = tts_fn or _default_tts
+        self._tts_fn = tts_fn
         # 生产环境默认启用分句流式 TTS；测试注入自定义 tts_fn 时默认走旧的整段路径
         self._streaming_tts = (tts_fn is None) if streaming_tts is None else bool(streaming_tts)
         # 生产环境在 LLM/首句 TTS 等待期间先发一个轻微思考动作，避免画面定死；测试注入假 TTS 时默认关闭
@@ -2836,7 +2873,8 @@ class LiveEngine:
             motion = gesture["motion"]
             source = f"gesture:{gid}"
         elif motion:
-            if (_declines_action(motion) or re.search(r"[?？]|然后|随后|接着|再|重复|反复", motion)
+            if (clean_spoken_text(motion) != motion or _declines_action(motion)
+                    or re.search(r"[?？]|然后|随后|接着|再|重复|反复", motion)
                     or sum(bool(re.search(p, motion)) for p in _ACTION_FAMILIES) > 1):
                 return "", "invalid_motion"
             source = "model_motion"
@@ -2859,6 +2897,8 @@ class LiveEngine:
         if not first_motion:
             return None, "first_unavailable"
         say, _ = _sanitize_public_say(extra["say"])
+        if not say:
+            return None, "empty_say"
         motion, source = self._reply_action(ctx, extra, say, paired=True)
         if not motion:
             # Preserve a genuine refusal, but never a promise whose motion was vetoed.
@@ -2939,6 +2979,16 @@ class LiveEngine:
         if not last_chunk and interval > 0:
             self._sleep(interval)
 
+    def _synthesize_segment(self, ctx, text, part, *, first_segment):
+        # Render after splitting. Never write the synthesis copy back to ctx.say.
+        spoken, instruction = tone_input(text, part.tone, first_segment=first_segment)
+        kwargs = {"voice": ctx.voice, "key_file": self._tts_key}
+        if instruction:
+            kwargs["instruction"] = instruction
+        if self._tts_fn is None:
+            return _default_tts(spoken, self._tts_out_dir, provider=ctx.provider, **kwargs)
+        return self._tts_fn(spoken, self._tts_out_dir, **kwargs)
+
     def _execute_turn(self, ctx: _TurnContext) -> dict:
         session = ctx.session
         focus = ctx.focus
@@ -2952,6 +3002,13 @@ class LiveEngine:
             session.memory, focus, ctx.config, getattr(session, "gesture_profile", None))
         if not self._ctx_valid(ctx):
             return self._canceled_result(ctx)
+        # Keep voice and provider fixed across a reply, including prefetched audio.
+        ctx.provider = VOICE_MANAGER.active_provider()
+        ctx.voice = self._voice_id_fn(self._voice_file)
+        if ctx.provider == "qwen" and ctx.tone_mode != "off":
+            messages[0]["content"] += TONE_INSTRUCTIONS
+            if ctx.tone_mode == "tag_laugh":
+                messages[0]["content"] += LAUGH_INSTRUCTIONS
         two_part = self._streaming_tts and ctx.config.get("twoPartActions") is True
         if two_part:
             messages[0]["content"] += TWO_PART_INSTRUCTIONS
@@ -3006,6 +3063,9 @@ class LiveEngine:
             self._log_live({"event": "llm_error", "session_id": session.session_id, "live_id": session.live_id, "turn_id": ctx.turn_id, "request_id": ctx.request_id, "kind": kind, "status": status, "validation_error": err})
             return {"ok": False, "error": f"DeepSeek failed/rejected (status {status})", "status": "llm_failed", "validation_error": err, "session_id": session.session_id, "turn_id": ctx.turn_id, "request_id": ctx.request_id}
         say, say_sanitized = _sanitize_public_say(parsed["say"])
+        if not say:
+            return {"ok": False, "error": "empty clean speech", "status": "llm_failed",
+                    "session_id": session.session_id, "request_id": ctx.request_id, "turn_id": ctx.turn_id}
         emotion = parsed["emotion"]
         paired = "followup" in parsed
         action_text, action_source = self._reply_action(ctx, parsed, say, paired=paired)
@@ -3041,6 +3101,9 @@ class LiveEngine:
         ctx.say = say
         if paired:
             ctx.second, ctx.skip_second = self._plan_second(ctx, action_text, parsed["followup"])
+        ctx.first.tone = _tone_plan(ctx, ctx.first, parsed, replaced=replaced)
+        if ctx.second:
+            ctx.second.tone = _tone_plan(ctx, ctx.second, parsed["followup"])
         action_text = ctx.first.motion
         text_blob = " ".join(str(e.get("text", "")) for e in (focus.get("events") or []) if isinstance(e, dict))
         song_requested = bool(focus.get("song_requested")) or bool(re.search(r"唱.*歌|点歌|唱歌", text_blob))
@@ -3065,9 +3128,8 @@ class LiveEngine:
         if not self._ctx_valid(ctx):
             return self._canceled_result(ctx)
         self._cleanup_tts_dir()
-        voice = self._voice_id_fn(self._voice_file)
         tts_t0 = self._clock()
-        tts_info = self._tts_fn(say, self._tts_out_dir, voice=voice, key_file=self._tts_key)
+        tts_info = self._synthesize_segment(ctx, say, ctx.first, first_segment=True)
         tts_s = self._clock() - tts_t0
         if not self._ctx_valid(ctx):
             return self._canceled_result(ctx)
@@ -3103,6 +3165,7 @@ class LiveEngine:
             "say": say,
             "action": action_text,
             "action_report": ctx.action_report,
+            "tone_plan": ctx.tone_report,
             "action_voice_sync": ("action_after_first_pcm" if ctx.first.report["status"] == "pending"
                                   else "action_and_text_sent_just_before_first_pcm" if action_text else "none"),
             "action_key": action_key,
@@ -3144,6 +3207,7 @@ class LiveEngine:
         self._log_live({
             "event": "turn", "session_id": session.session_id, "live_id": session.live_id,
             "turn_id": ctx.turn_id, "request_id": ctx.request_id, "kind": kind,
+            "tone_plan": result["tone_plan"],
             "action_report": result["action_report"], "action_voice_sync": result["action_voice_sync"],
             "reason_kind": kind, "say": say, "action": action_text, "action_source": action_source, "action_decision": parsed["action_decision"], "emotion": emotion,
             "song": False, "song_requested": bool(song_requested),
@@ -3158,7 +3222,6 @@ class LiveEngine:
         if not self._ctx_valid(ctx):
             return self._canceled_result(ctx)
         self._cleanup_tts_dir()
-        voice = self._voice_id_fn(self._voice_file)
         if ctx.second and max(len(say), len(ctx.second.say)) > 56:
             ctx.second, ctx.skip_second = None, "part_too_long"
         segments = [say, ctx.second.say] if ctx.second else _split_say_segments(say)
@@ -3182,7 +3245,7 @@ class LiveEngine:
         # 首句合成成功后才可发回应动作
         ctx.stage = "tts"
         first_t0 = self._clock()
-        first_info = self._tts_fn(segments[0], self._tts_out_dir, voice=voice, key_file=self._tts_key)
+        first_info = self._synthesize_segment(ctx, segments[0], ctx.first, first_segment=True)
         first_tts_s = self._clock() - first_t0
         if not self._ctx_valid(ctx):
             return self._canceled_result(ctx)
@@ -3211,6 +3274,7 @@ class LiveEngine:
             "say": say,
             "action": action_text,
             "action_report": ctx.action_report,
+            "tone_plan": ctx.tone_report,
             "action_voice_sync": ("action_after_first_pcm" if ctx.first.report["status"] == "pending"
                                   else "action_and_text_sent_just_before_first_pcm" if action_text else "none"),
             "action_key": action_key,
@@ -3253,7 +3317,7 @@ class LiveEngine:
             session.playback = playback
             play_thread = threading.Thread(
                 target=self._stream_pcm_segments,
-                args=(ctx, segments[1:], first_pcm, playback, voice, first_duration),
+                args=(ctx, segments[1:], first_pcm, playback, first_duration),
                 name=f"vidu-play-{session.session_id[:6]}", daemon=True,
             )
             playback["thread"] = play_thread
@@ -3261,6 +3325,7 @@ class LiveEngine:
         self._log_live({
             "event": "turn", "session_id": session.session_id, "live_id": session.live_id,
             "turn_id": ctx.turn_id, "request_id": ctx.request_id, "kind": kind,
+            "tone_plan": result["tone_plan"],
             "action_report": result["action_report"], "action_voice_sync": result["action_voice_sync"],
             "reason_kind": kind, "say": say, "action": action_text, "action_source": action_source, "action_decision": parsed["action_decision"], "emotion": emotion,
             "song": False, "song_requested": bool(song_requested),
@@ -3275,7 +3340,7 @@ class LiveEngine:
         ctx.session.memory.finish(ctx.seq_no, ctx.focus, ctx.config, outcome,
                                   ctx.say, prompt=ctx.user_prompt)
 
-    def _stream_pcm_segments(self, ctx: _TurnContext, rest_segments: list[str], first_pcm: bytes, playback: dict, voice: str, first_duration: float) -> None:
+    def _stream_pcm_segments(self, ctx: _TurnContext, rest_segments: list[str], first_pcm: bytes, playback: dict, first_duration: float) -> None:
         """播放线程：先发首段 PCM，同时后台并行合成后续句子并续发；历史仅在全部发完后写入。"""
         session = ctx.session
         sent = 0
@@ -3295,7 +3360,7 @@ class LiveEngine:
                     break
                 seg_t0 = self._clock()
                 try:
-                    info = self._tts_fn(seg, self._tts_out_dir, voice=voice, key_file=self._tts_key)
+                    info = self._synthesize_segment(ctx, seg, ctx.second or ctx.first, first_segment=False)
                     if not self._ctx_valid(ctx):
                         break
                     pcm = Path(info["pcm_path"]).read_bytes()

@@ -407,10 +407,12 @@ class FakeTTS:
         self.error: BaseException | None = None
         self.lock = threading.RLock()
 
-    def __call__(self, text, out_dir, *, voice, key_file):
+    def __call__(self, text, out_dir, *, voice, key_file, instruction=None):
         with self.lock:
             idx = len(self.calls)
             self.calls.append({"text": text, "out_dir": str(out_dir), "voice": voice, "key_file": str(key_file), "index": idx})
+            if instruction is not None:
+                self.calls[-1]["instruction"] = instruction
         if self.on_tts is not None:
             self.on_tts(self, text, idx)
         if self.error is not None:

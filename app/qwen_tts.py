@@ -10,6 +10,7 @@ import argparse
 import concurrent.futures
 import json
 import os
+import re
 import subprocess
 import threading
 import time
@@ -23,6 +24,46 @@ DEFAULT_SPEECH_RATE = float(os.environ.get("QWEN_TTS_SPEECH_RATE", "1.15") or 1.
 _TTS_SLOTS = threading.BoundedSemaphore(2)
 
 
+# Live replies use an internal enum. Never pass audience or model prose as instruction.
+TONE_CUES = {
+    "curious": ("带一点好奇，像在追问朋友刚提起的细节，句尾轻轻上扬。", "[curious]"),
+    "empathetic": ("用温和、耐心的语气回应，语调平稳，句间自然停顿，不带笑。", "[empathetic]"),
+    "playful": ("像和熟人开个小玩笑，略带笑意，语气轻松，不要笑出声。", "[mischievously]"),
+    "surprised": ("像刚发现意外的细节，开头略微扬起，随后自然收住，不要喊。", "[amazed]"),
+    "serious": ("语气认真克制，清楚地说出重点，句末自然收住。", "[serious]"),
+}
+# Strip inline voice markup before action checks, subtitles and memory. Ordinary
+# brackets such as [VIP], [1] and explanatory parentheses are not voice cues.
+_INLINE_CUE = re.compile(
+    r"\[\s*(?:sad|amazed|deep and loud shouting|trembling|angry|excited|sarcastic|curious|"
+    r"like dracula|bored|tired|scornful|shouting|asmr|panicked|mischievously|empathetic|"
+    r"whispers|reluctantly|crying|serious|very slowly|very fast|gasp|sighing|clears throat|"
+    r"giggles|laughing|cough|snorts|happy|surprised|playful|neutral|amused|thinking)\s*\]"
+    r"|[（(]\s*(?:laughs?|chuckles?|sighs?|emm|breath|gasps?)\s*[)）]"
+    r"|</?(?:speak|prosody|break|voice|emotion|instruction)\b[^>]*>", re.I,
+)
+
+
+def clean_spoken_text(text: str) -> str:
+    # Re-check after removals so nested tags cannot reconstruct an active cue.
+    while True:
+        clean = _INLINE_CUE.sub("", text)
+        if clean == text:
+            return clean.strip()
+        text = clean
+
+
+def tone_input(text: str, plan: dict, *, first_segment: bool) -> tuple[str, str | None]:
+    """Render the synthesis copy only. Each call starts a fresh Qwen request."""
+    cue = TONE_CUES.get(plan["tone"])
+    if cue and plan["mode"] == "instruction":
+        return text, cue[0]
+    if cue and plan["mode"] == "tag":
+        tag = "[giggles]" if first_segment and plan["laugh"] else cue[1]
+        return tag + text, None
+    return text, None
+
+
 def synthesize_qwen(
     text: str,
     out_dir: Path,
@@ -33,6 +74,7 @@ def synthesize_qwen(
     timeout_s: float = 30.0,
     max_text_chars: int = 2000,
     speech_rate: float | None = None,
+    instruction: str | None = None,
 ) -> dict:
     import dashscope
     from dashscope.audio.tts_v2 import SpeechSynthesizer
@@ -55,7 +97,8 @@ def synthesize_qwen(
     rate = float(speech_rate if speech_rate is not None else DEFAULT_SPEECH_RATE)
     rate = max(0.5, min(2.0, rate))
     start = time.monotonic()
-    synth = SpeechSynthesizer(model=model, voice=voice, speech_rate=rate)
+    options = {"instruction": instruction} if instruction else {}
+    synth = SpeechSynthesizer(model=model, voice=voice, speech_rate=rate, **options)
     if not _TTS_SLOTS.acquire(blocking=False):
         raise RuntimeError("Qwen TTS busy: too many unfinished supplier requests")
     pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)

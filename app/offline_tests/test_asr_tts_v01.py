@@ -136,11 +136,14 @@ class QwenTtsTests(unittest.TestCase):
         qwen_tts._TTS_SLOTS = self.old_slots
 
     def _install_fake_provider(self, on_call):
+        self.init_args = []
+        captured = self.init_args
         class FakeSynth:
             def __init__(self, model, voice, **kwargs):
                 self.model = model
                 self.voice = voice
                 self.kwargs = kwargs
+                captured.append(dict(model=model, voice=voice, **kwargs))
             def call(self, text, timeout_millis=None):
                 return on_call(text, timeout_millis)
         self.tts_mod.SpeechSynthesizer = FakeSynth
@@ -180,6 +183,18 @@ class QwenTtsTests(unittest.TestCase):
         self.assertEqual(res["pcm_bytes"], 48000)
         self.assertEqual(res["audio_duration_s"], 0.5)
         self.assertEqual(res["pcm_ms"], 1000)
+
+    def test_instruction_only_reaches_synth_constructor_and_never_bleeds_to_next_request(self):
+        texts = []
+        self._install_fake_provider(lambda text, timeout: texts.append(text) or b"fake")
+        self._install_fake_ffmpeg([])
+        cue = qwen_tts.TONE_CUES["curious"][0]
+        for instruction in (cue, None):
+            qwen_tts.synthesize_qwen("你也来了？", self.tmp / "out", key_file=self.key, voice="test",
+                                     speech_rate=1.15, instruction=instruction)
+        plain = dict(model="qwen-audio-3.1-tts-flash", voice="test", speech_rate=1.15)
+        self.assertEqual(self.init_args, [dict(plain, instruction=cue), plain])
+        self.assertEqual(texts, ["你也来了？"] * 2)
 
     def test_tts_empty_audio_rejected(self):
         self._install_fake_provider(lambda text, timeout_millis: b"")

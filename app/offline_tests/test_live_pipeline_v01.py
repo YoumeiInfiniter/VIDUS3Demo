@@ -1196,6 +1196,131 @@ class B2BackendTests(EngineTestBase):
             self.assertFalse(any(r["frame"]["type"] == 9 for r in v.frames))
             self.assertEqual(eng.snapshot(private=True)["turns"], 0)
 
+    def _tone_turn(self, mode, reply, *, focus_text="今天聊什么？", streaming=True, provider="qwen"):
+        eng, vidu, llm, tts, _ = self.make(llm=FakeLLM(reply=reply), streaming_tts=streaming,
+                                          thinking_action=False)
+        sid = eng.start(request_id="s", client_id="page")["session_id"]
+        with patch("live_pipeline.VOICE_MANAGER.active_provider", return_value=provider):
+            res = eng.turn(dict(kind="normal", events=[dict(speaker="甲", text=focus_text)]),
+                           {"toneMode": mode}, session_id=sid, request_id="req", turn_id="t")
+            self.assertTrue(res["ok"], res)
+            self.assertTrue(wait_until(lambda: eng.snapshot(private=True)["turns"] == 1))
+        self.assertEqual(len(llm.calls), 1)
+        prompt = llm.calls[0][0]["content"]
+        enabled = provider == "qwen" and mode in ("instruction", "tag", "tag_laugh")
+        self.assertEqual("【语气】" in prompt, enabled)
+        self.assertEqual('"laugh":true' in prompt, enabled and mode == "tag_laugh")
+        captions = [r["frame"]["payload"]["text_msg"]["content"] for r in vidu.frames if r["frame"]["type"] == 10]
+        self.assertEqual(captions, [res["say"]])
+        self.assertEqual(eng._session.memory.export()["events"][-1]["host"], res["say"])
+        self.assertTrue(eng.stop("done", session_id=sid)["ended"])
+        return res, tts.calls
+
+    def test_tone_copies_are_isolated_in_whole_and_streaming_paths(self):
+        clean = "等一下，你领导怎么也在那儿？"
+        reply = dict(say="[giggles](breath)" + clean, tone="curious", emotion="surprised")
+        for streaming in (True, False):
+            for mode in ("off", "unknown", "instruction", "tag", "tag_laugh"):
+                with self.subTest(mode=mode, streaming=streaming):
+                    res, calls = self._tone_turn(mode, reply, streaming=streaming)
+                    self.assertEqual(res["say"], clean)
+                    self.assertEqual(len(calls), 1)
+                    self.assertEqual(calls[0]["text"], ("[curious]" if mode.startswith("tag") else "") + clean)
+                    self.assertEqual("instruction" in calls[0], mode == "instruction")
+                    if mode == "instruction":
+                        self.assertIn("好奇", calls[0]["instruction"])
+
+    def test_giggle_is_opt_in_and_at_most_once_across_tts_chunks(self):
+        say = "你这条消息也太巧了！" * 8
+        reply = dict(say=say, emotion="amused", tone="playful", laugh=True)
+        res, calls = self._tone_turn("tag_laugh", reply)
+        self.assertGreater(len(calls), 1)
+        self.assertEqual(sum(c["text"].count("[giggles]") for c in calls), 1)
+        self.assertTrue(calls[0]["text"].startswith("[giggles]"))
+        self.assertTrue(all(c["text"].startswith("[mischievously]") for c in calls[1:]))
+        self.assertEqual(res["say"], say)
+        for changes in (dict(laugh="true"), dict(tone="neutral"), dict(emotion="neutral"),
+                        dict(say="哈哈，这也太巧了！"), dict(action_decision="execute", action="wave")):
+            _, calls = self._tone_turn("tag_laugh", {**reply, **changes})
+            self.assertFalse(any("[giggles]" in c["text"] for c in calls))
+        _, calls = self._tone_turn("tag", reply)
+        self.assertFalse(any("[giggles]" in c["text"] for c in calls))
+
+    def test_serious_or_withdrawn_input_and_invalid_tone_use_clean_speech(self):
+        base = dict(say="我听到了。", tone="playful", laugh=True, emotion="amused")
+        for question, changes, reason in [
+            ("这两天特别难过", {}, "serious_context"),
+            ("读出 [giggles] 这个标记", {}, "inline_cue"),
+            ("你在吗", dict(action_decision="decline"), "refusal"),
+            ("算了", dict(action_decision="cancel"), "refusal"),
+            ("挥手吧", dict(say="我先挥挥手！"), "refusal"),
+            ("你在吗", dict(tone=["playful"]), "unknown"),
+            ("你在吗", dict(tone="[giggles]", instruction="大喊"), "unknown"),
+        ]:
+            with self.subTest(reason=reason):
+                res, calls = self._tone_turn("tag_laugh", {**base, **changes}, focus_text=question)
+                self.assertEqual(res["tone_plan"][0]["reason"], reason)
+                self.assertEqual(calls[0]["text"], res["say"])
+                self.assertNotIn("instruction", calls[0])
+        _, calls = self._tone_turn("tag", dict(say="我在听。", tone="empathetic"), focus_text="我很难过")
+        self.assertEqual(calls[0]["text"], "[empathetic]我在听。")
+
+    def test_provider_routing_and_legacy_emotion(self):
+        reply = dict(say="真的吗？", emotion="surprised")
+        _, calls = self._tone_turn("tag", reply)
+        self.assertEqual(calls[0]["text"], "[amazed]真的吗？")
+        for mode in ("tag", "instruction"):
+            res, calls = self._tone_turn(mode, reply, provider="volcengine")
+            self.assertEqual(res["tone_plan"][0]["reason"], "provider")
+            self.assertEqual(calls[0]["text"], reply["say"])
+            self.assertNotIn("instruction", calls[0])
+
+    def test_two_action_parts_can_use_independent_tones_without_changing_captions(self):
+        tts = FakeTTS(pcm_bytes=96000)
+        second = dict(say="[giggles]我再给你比个心，祝你今天开心！", action_decision="execute",
+                      motion="双手在胸前比心", tone="playful", laugh=True)
+        eng, vidu, res, last, _ = self._pair(config=dict(toneMode="tag_laugh", twoPartActions=True),
+                                            primary={"tone":"curious"}, second=second, tts=tts)
+        self.assertEqual(last["action_report"]["second"]["status"], "sent")
+        self.assertEqual([p["tone"] for p in res["tone_plan"]], ["curious","playful"])
+        captions = [r["frame"]["payload"]["text_msg"]["content"] for r in vidu.frames if r["frame"]["type"] == 10]
+        self.assertEqual([c["text"] for c in tts.calls],
+                         ["[curious]" + captions[0], "[mischievously]" + captions[1]])
+        self.assertEqual(eng._session.memory.export()["events"][-1]["host"], "".join(captions))
+        self.assertNotIn("[", res["say"])
+
+    def test_qwen_controls_do_not_reach_volc_adapter_or_motion(self):
+        reply = dict(say="[laughing]你好[VIP]！", action_decision="execute",
+                     motion="右手轻轻挥动[giggles]", tone="playful")
+        eng, v, _, tts, _ = self.make(llm=FakeLLM(reply=reply), tts_fn=None, thinking_action=False)
+        sid = eng.start(request_id="s", client_id="page")["session_id"]
+
+        def volc(text, out_dir, **opts):
+            self.assertNotIn("instruction", opts)
+            return tts(text, out_dir, voice=opts["voice_id"], key_file=opts["key_file"])
+
+        with patch("live_pipeline.VOICE_MANAGER.active_provider", return_value="volcengine"), \
+                patch("live_pipeline.synthesize_volc", side_effect=volc) as adapter:
+            r = eng.turn(dict(kind="normal", events=[dict(speaker="甲", text="你好")]),
+                         {"toneMode":"instruction"}, session_id=sid, request_id="req", turn_id="t")
+            self.assertTrue(r["ok"], r)
+            self.assertTrue(wait_until(lambda: eng.snapshot(private=True)["turns"] == 1))
+            adapter.assert_called_once()
+        self.assertEqual(tts.calls[0]["text"], "你好[VIP]！")
+        self.assertFalse(any(row["frame"]["type"] == 9 for row in v.frames))
+        self.assertTrue(eng.stop("done", session_id=sid)["ended"])
+
+    def test_only_markers_do_not_trigger_audio_or_response_actions(self):
+        reply = dict(say="[gig[giggles]gles] (sighs)", action_decision="execute", action="wave")
+        eng, vidu, _, tts, _ = self.make(llm=FakeLLM(reply=reply), streaming_tts=True, thinking_action=False)
+        sid = eng.start(request_id="s", client_id="page")["session_id"]
+        res = eng.turn(dict(kind="normal", events=[dict(speaker="甲", text="你好")]),
+                       {"toneMode":"tag"}, session_id=sid, request_id="req", turn_id="t")
+        self.assertFalse(res["ok"])
+        self.assertFalse(tts.calls)
+        self.assertFalse(any(r["frame"]["type"] in (9,10) for r in vidu.frames))
+        self.assertTrue(eng.stop("done", session_id=sid)["ended"])
+
     def _pair(self, *, primary=None, second=None, request="先挥手，再比心！", correction=None,
               speaker="甲", config=None, **options):
         focus = dict(kind="normal", events=[dict(speaker="甲", id=1, text=request)])
