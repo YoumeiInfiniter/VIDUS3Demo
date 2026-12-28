@@ -29,7 +29,7 @@ from pathlib import Path
 import websocket
 
 from llm_client import LLMClient
-from show_prompt import ACTION_TEXT, _extract_strict_reply
+from show_prompt import ACTION_TEXT, _extract_strict_reply, _room_rows
 from show_memory import ShowMemory, compose_messages
 from qwen_tts import synthesize_qwen, DEFAULT_KEY as TTS_KEY
 from volc_tts import synthesize_volc
@@ -225,45 +225,63 @@ def _plain_say_fallback(data) -> str:
     return text[:2000]
 
 
-_ACTION_REQUEST_RE = re.compile(
-    r"(站起来|站起|起身|坐下|坐好|转个圈|转一圈|转身|挥挥手|挥手|招招手|招手|抱一下|抱起来|抱起|"
-    r"拿起|拿一下|拿个|拿那|拿起来|拿住|拿起旁边|捡起|抱住|抱着|走到|走过去|跳个舞|跳舞|靠近镜头|凑近|"
-    r"退后|后退|看左边|看右边|看旁边|低头|抬头|点头|摇头|鞠躬|比心|挠头|扶一下耳机|扶耳机|"
-    r"伸懒腰|打个哈欠|站起来走|站起来转|"
-    r"(?:拿|抱|捡|举|拎|展示)[^。！？]{0,16}(?:吉他|物品|道具|帽子|书|手机|耳机|杯子|产品)|"
-    r"(?:吉他|物品|道具)[^。！？]{0,10}(?:拿|抱|捡|举|展示))"
+# Text checks are vetoes only. Never build a type 9 payload from user text or say.
+_ACTION_FAMILIES = (
+    r"挥(?:挥|个|一下|一挥)?手|手.{0,3}挥|招(?:招|个)?手",
+    r"点(?:点|个|一下)?头|头.{0,2}点",
+    r"比(?:个|颗|一颗)?心|爱心",
+    r"站起|起身",
+    r"转(?:个|一)?圈|转身",
+    r"拿起|举起|抱起",
+)
+_ACTION_WORD = "(?:" + "|".join(_ACTION_FAMILIES) + ")"
+_REFUSAL = re.compile(
+    r"(?:别|不用|不想|不再|不方便|不能|不可以|先不|不要|不|没法|无法|拒绝)"
+    r"(?:再|给你|给我|继续|让你|让她|让他|用)?(?:挥|招手|点头|比心|比个心|站起|起身|拿起|举起|转圈|做这个|动手|靠近|扶耳机)"
+    r"|(?:别|不用|不要|不)(?:再)?(?:比|做|拿|举|站|转|动)了|做不到|取消动作|撤回请求|先不做|不做这个|不做啦|不想做|^不行[，。！]|^不了[，。！]"
+)
+_WITHDRAWN = re.compile(r"(?:更正[，, ]*)?(?:算了[，, ]*)?(?:取消|撤回|不用了|算了|停下|别做了)[吧啦。！ ]*")
+_PROMISE = re.compile(
+    r"(?:^|[，。！,! ])(?:好[呀啊的啦]?[，,！ ]*)?"
+    r"(?:我(?:这就|来|现在|就)?|跟你|给你|给大家)(?:给大家|给你|跟你)?"
+    + _ACTION_WORD
 )
 
 
-def _action_request_fallback(focus: dict, kind: str) -> str:
-    """模型只把动作写在 say 里、motion 留空时，用焦点原文兜底成 Vidu type=9 动作文本。"""
-    if kind in ("opening", "closing", "idle_topic"):
-        return ""
-    texts = []
-    for e in (focus.get("events") or []) if isinstance(focus, dict) else []:
-        if isinstance(e, dict):
-            t = str(e.get("text") or "").strip()
-            if t:
-                texts.append(t)
-    if not texts:
-        return ""
-    blob = "；".join(texts)
-    if not _ACTION_REQUEST_RE.search(blob):
-        return ""
-    # 对常见明确指令做结构化动作描述，减少“只动嘴”或模糊动作
-    parts = []
-    if re.search(r"(站起来|站起|起身)", blob):
-        parts.append("一边说话一边从椅子上站起来")
-    if re.search(r"(转个圈|转一圈|转身|转圈)", blob):
-        parts.append("原地慢慢转一圈，展示全身")
-    if ("吉他" in blob) and re.search(r"(拿|抱|捡|举)", blob):
-        # 不做“走到左边”的位移，避免被避免规则/镜头视角限制干扰；单步伸手拿起
-        parts.append("一边说话一边伸手拿起旁边的吉他，抱到镜头前")
-    if re.search(r"(挥挥手|挥手|招招手|招手)", blob):
-        parts.append("对着镜头自然挥挥手")
-    if parts:
-        return ("，".join(parts) + "，看向镜头")[:120]
-    return blob[:120]
+def _declines_action(text: str) -> bool:
+    # 能不能、可不可以 etc. are common ways of making a positive request.
+    normal = re.sub(r"能不能|可不可以|要不要|行不行", "", text)
+    return bool(_REFUSAL.search(normal) or _WITHDRAWN.fullmatch(normal.strip()))
+
+
+def _action_veto(focus: dict, say: str, target: str) -> str:
+    if _declines_action(say):
+        return "spoken_refusal"
+    promise = _PROMISE.search(say)
+    if promise and any(re.search(p, promise.group()) and not re.search(p, target)
+                       for p in _ACTION_FAMILIES):
+        return "spoken_mismatch"
+    primary = [e for e in (focus.get("events") or []) if isinstance(e, dict)]
+    for e in primary:
+        text = str(e.get("text", ""))
+        if _declines_action(text):
+            return "negative_request"
+        if re.search(r"如果|假如|假设|转述|他说|她说|引用", text) and re.search(_ACTION_WORD, text):
+            return "hypothetical_or_quote"
+    # Only consider visible same-name corrections. Queue IDs are local hints,
+    # not stable identities. A third party cannot revoke the selected request.
+    for _, key, name, text in _room_rows(focus):
+        if name and _declines_action(text) and any(e.get("speaker") == name and key > e["id"] for e in primary):
+            return "viewer_withdrew"
+    return ""
+
+
+def _unfulfilled_promise(focus: dict, say: str) -> bool:
+    # Avoid replacing ordinary narratives like “我拿起手机一看…”.
+    if not _PROMISE.search(say) or _declines_action(say):
+        return False
+    return any(re.search(_ACTION_WORD, str(e.get("text", "")))
+               for e in (focus.get("events") or []) if isinstance(e, dict))
 
 
 def _split_say_segments(text: str, max_chars: int = 56) -> list[str]:
@@ -2704,6 +2722,45 @@ class LiveEngine:
             "turn_id": ctx.turn_id, "action": text, "error": None if sent else err,
         })
 
+    def _reply_action(self, ctx: _TurnContext, parsed: dict, say: str) -> tuple[str, str]:
+        """Resolve a single explicit model choice, or return no reply frame."""
+        session = ctx.session
+        profile = session.gesture_profile
+        decision = parsed["action_decision"]
+        key, gid, motion = parsed["action"], parsed["gesture"], parsed["motion"]
+        targets = sum((key != "none", bool(gid), bool(motion)))
+        if parsed["action_sanitized"]:
+            return "", "invalid_fields"
+        if decision != "execute":
+            return "", decision if not targets else "decision_conflict"
+        if targets != 1:
+            return "", "missing_target" if not targets else "multiple_targets"
+
+        if gid:
+            gesture = resolve_gesture(profile, gid)
+            if not gesture:
+                return "", "unknown_gesture"
+            motion = gesture["motion"]
+            source = f"gesture:{gid}"
+        elif motion:
+            if (_declines_action(motion) or re.search(r"[?？]|然后|随后|接着|再|重复|反复", motion)
+                    or sum(bool(re.search(p, motion)) for p in _ACTION_FAMILIES) > 1):
+                return "", "invalid_motion"
+            source = "model_motion"
+        else:
+            motion = ACTION_TEXT[key]
+            source = "action_key"
+
+        veto = avoid_reason(profile, motion) or _action_veto(ctx.focus, say, motion)
+        if veto:
+            return "", veto
+        if gid:
+            now = self._clock()
+            if now - session.gesture_last.get(gid, -1e9) < float(gesture.get("cooldown_s") or 20):
+                return "", "cooldown"
+            session.gesture_last[gid] = now
+        return motion, source
+
     def _execute_turn(self, ctx: _TurnContext) -> dict:
         session = ctx.session
         focus = ctx.focus
@@ -2740,7 +2797,7 @@ class LiveEngine:
             raw_first = _model_content(data)
             repair_messages = messages + [
                 {"role": "assistant", "content": raw_first or "（空输出）"},
-                {"role": "user", "content": "上次输出没有通过校验。请只输出一个合法 JSON 对象，字段为 say/action/emotion/song/motion/gesture，不要代码块、不要任何额外说明。"},
+                {"role": "user", "content": "上次输出没有通过校验。请只输出一个合法 JSON 对象，字段为 say/action_decision/action/emotion/song/motion/gesture，不要代码块、不要任何额外说明。"},
             ]
             status2, data2, llm_s2, _raw2 = llm.chat(repair_messages, max_tokens=420, temperature=0.5)
             llm_s += llm_s2
@@ -2754,7 +2811,7 @@ class LiveEngine:
                 fallback_say = _plain_say_fallback(data)
                 if fallback_say:
                     parsed = {
-                        "say": fallback_say, "action": "none", "emotion": "neutral", "song": False,
+                        "say": fallback_say, "action_decision": "none", "action": "none", "emotion": "neutral", "song": False,
                         "motion": "", "gesture": "", "action_sanitized": False, "emotion_sanitized": False,
                     }
                     self._log_live({
@@ -2767,59 +2824,28 @@ class LiveEngine:
         if status != 200 or parsed is None:
             self._log_live({"event": "llm_error", "session_id": session.session_id, "live_id": session.live_id, "turn_id": ctx.turn_id, "request_id": ctx.request_id, "kind": kind, "status": status, "validation_error": err})
             return {"ok": False, "error": f"DeepSeek failed/rejected (status {status})", "status": "llm_failed", "validation_error": err, "session_id": session.session_id, "turn_id": ctx.turn_id, "request_id": ctx.request_id}
-        say = parsed["say"]
-        action_key = parsed["action"]
+        say, say_sanitized = _sanitize_public_say(parsed["say"])
         emotion = parsed["emotion"]
-        profile_id = getattr(session, "gesture_profile", None)
-        motion = str(parsed.get("motion") or "").strip()
-        action_source = "model_motion" if motion else ""
-        gesture_id = str(parsed.get("gesture") or "").strip()
-        if motion:
-            blocked_reason = avoid_reason(profile_id, motion)
-            if blocked_reason:
-                self._log_live({"event": "action_avoided", "session_id": session.session_id, "live_id": session.live_id, "turn_id": ctx.turn_id, "action": motion, "reason": blocked_reason, "source": "model_motion"})
-                motion = ""
-                action_source = ""
-        if not motion:
-            fallback_motion = _action_request_fallback(focus, kind)
-            if fallback_motion:
-                blocked_reason = avoid_reason(profile_id, fallback_motion)
-                if blocked_reason:
-                    self._log_live({"event": "action_avoided", "session_id": session.session_id, "live_id": session.live_id, "turn_id": ctx.turn_id, "action": fallback_motion, "reason": blocked_reason, "source": "focus_action_fallback"})
-                    fallback_motion = ""
-                if fallback_motion:
-                    motion = fallback_motion
-                    action_source = "focus_action_fallback"
-        if not motion and gesture_id and kind not in ("closing", "idle_topic"):
-            g = resolve_gesture(profile_id, gesture_id)
-            if g:
-                gid = str(g.get("id"))
-                cooldown = float(g.get("cooldown_s", 20) or 20)
-                last = float((getattr(session, "gesture_last", {}) or {}).get(gid, -1e9))
-                now_mono = self._clock()
-                if now_mono - last >= cooldown and not avoid_reason(profile_id, g.get("motion", "")):
-                    motion = str(g.get("motion") or "")
-                    action_source = f"gesture:{gid}"
-                    if not hasattr(session, "gesture_last") or session.gesture_last is None:
-                        session.gesture_last = {}
-                    session.gesture_last[gid] = now_mono
-                    self._log_live({"event": "gesture_selected", "session_id": session.session_id, "live_id": session.live_id, "turn_id": ctx.turn_id, "kind": kind, "gesture": gid, "label": g.get("label"), "motion": motion})
-                else:
-                    self._log_live({"event": "gesture_skipped", "session_id": session.session_id, "live_id": session.live_id, "turn_id": ctx.turn_id, "gesture": gid, "reason": "cooldown" if now_mono - last < cooldown else "avoided"})
-            else:
-                self._log_live({"event": "gesture_skipped", "session_id": session.session_id, "live_id": session.live_id, "turn_id": ctx.turn_id, "gesture": gesture_id, "reason": "unknown_gesture"})
-        action_text = motion if motion else ACTION_TEXT.get(action_key, ACTION_TEXT["none"])
-        if not motion and kind == "closing":
-            action_text = ACTION_TEXT["wave"]
-            action_source = "closing_default_wave"
-        elif not motion and kind == "idle_topic":
-            action_text = ACTION_TEXT["idle"]
-            action_source = "idle_topic_default"
-        elif not motion and kind == "voice":
-            action_text = "看向镜头，认真听主人说话后点头回应"
-        if not action_source:
-            action_source = "action_key" if action_key != "none" else "default"
-        say, say_sanitized = _sanitize_public_say(say)
+        action_text, action_source = self._reply_action(ctx, parsed, say)
+        action_key = parsed["action"] if action_text else "none"
+        # Resolve before synthesis so voice, subtitle and committed history agree.
+        replaced = not action_text and _unfulfilled_promise(focus, say)
+        if replaced:
+            say = "这个动作我先不做啦。"
+        decision = parsed["action_decision"]
+        if not action_text and (decision == "execute" or action_source == "decision_conflict" or replaced):
+            parsed["action_sanitized"] = True
+            if decision == "execute":
+                parsed["action_decision"] = "none"
+        event = "action_decided"
+        if parsed["gesture"]:
+            event = "gesture_selected" if action_text else "gesture_skipped"
+        elif parsed["action_sanitized"]:
+            event = "action_avoided"
+        self._log_live({"event": event, "session_id": session.session_id, "live_id": session.live_id,
+                        "turn_id": ctx.turn_id, "kind": kind, "decision": decision,
+                        "gesture": parsed["gesture"], "reason": action_source,
+                        "motion": action_text, "say_replaced": replaced})
         if say_sanitized:
             self._log_live({"event": "say_sanitized_internal_terms", "session_id": session.session_id, "live_id": session.live_id, "turn_id": ctx.turn_id})
         ctx.say = say
@@ -2834,9 +2860,6 @@ class LiveEngine:
             self._log_live({"event": "reply_sanitized", "session_id": session.session_id, "live_id": session.live_id, "turn_id": ctx.turn_id, "field": "emotion"})
         if parsed["song"] and not song_available:
             self._log_live({"event": "song_capability_blocked", "session_id": session.session_id, "live_id": session.live_id, "turn_id": ctx.turn_id})
-        if action_source == "focus_action_fallback":
-            self._log_live({"event": "action_fallback_from_focus", "session_id": session.session_id, "live_id": session.live_id, "turn_id": ctx.turn_id, "kind": kind, "action": action_text})
-
         # 生产默认：分句流式 TTS（首句先发、动作提前发 type=9）；测试注入假 TTS 时保留旧整段路径
         if self._streaming_tts:
             return self._run_streaming_tts_turn(
@@ -2911,6 +2934,7 @@ class LiveEngine:
             "say": say,
             "action": action_text,
             "action_key": action_key,
+            "action_decision": parsed["action_decision"],
             "action_source": action_source,
             "emotion": emotion,
             "song": False,
@@ -2948,7 +2972,7 @@ class LiveEngine:
         self._log_live({
             "event": "turn", "session_id": session.session_id, "live_id": session.live_id,
             "turn_id": ctx.turn_id, "request_id": ctx.request_id, "kind": kind,
-            "reason_kind": kind, "say": say, "action": action_text, "action_source": action_source, "emotion": emotion,
+            "reason_kind": kind, "say": say, "action": action_text, "action_source": action_source, "action_decision": parsed["action_decision"], "emotion": emotion,
             "song": False, "song_requested": bool(song_requested),
             "audio_duration_s": result["audio_duration_s"], "timings": result["timings"],
             "parse_error": None, "status": "playing",
@@ -3031,6 +3055,7 @@ class LiveEngine:
             "say": say,
             "action": action_text,
             "action_key": action_key,
+            "action_decision": parsed["action_decision"],
             "action_source": action_source,
             "emotion": emotion,
             "song": False,
@@ -3078,7 +3103,7 @@ class LiveEngine:
         self._log_live({
             "event": "turn", "session_id": session.session_id, "live_id": session.live_id,
             "turn_id": ctx.turn_id, "request_id": ctx.request_id, "kind": kind,
-            "reason_kind": kind, "say": say, "action": action_text, "action_source": action_source, "emotion": emotion,
+            "reason_kind": kind, "say": say, "action": action_text, "action_source": action_source, "action_decision": parsed["action_decision"], "emotion": emotion,
             "song": False, "song_requested": bool(song_requested),
             "audio_duration_s": result["audio_duration_s"], "timings": result["timings"],
             "parse_error": None, "status": "playing", "streaming_tts": True, "segments": len(segments),

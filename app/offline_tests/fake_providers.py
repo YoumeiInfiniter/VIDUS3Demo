@@ -367,7 +367,7 @@ class FakeVidu:
 class FakeLLM:
     def __init__(self, reply=None):
         self.calls: list[list[dict]] = []
-        self.reply = reply or {"say": "收到，先把雨伞的试工安排上。", "action": "wave", "emotion": "happy", "song": False}
+        self.reply = reply or {"say": "收到，先把雨伞的试工安排上。", "action_decision": "execute", "action": "wave", "emotion": "happy", "song": False}
         self.responses: list = []  # items: (status, data) or callable(messages)->tuple
         self.on_chat = None  # callable(fake_llm, messages)
         self.reply_fn = None  # callable(fake_llm, messages) -> reply dict

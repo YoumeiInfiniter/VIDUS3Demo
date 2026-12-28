@@ -11,7 +11,7 @@ ACTION_TEXT = {
     "think": "若有所思地歪歪头",
     "shrug": "无奈地摊摊手",
     "idle": "自然看向镜头，表情放松",
-    "none": "自然看向镜头",
+    "none": "",
 }
 ACTION_KEYS = tuple(ACTION_TEXT.keys())
 EMOTION_KEYS = ("happy", "amused", "thinking", "surprised", "neutral")
@@ -53,35 +53,38 @@ def _build_system_prompt(config: dict, gesture_profile: str | None = None) -> st
 - 本地主人语音：先优先回应用户本人，可以自然对话；不要提及其他弹幕/假装看到全部。
 - 付费留言：感谢送礼老板，但不要主动报平台金额、内部权重或打赏数额；观众自述的数字也不要复述为金额。能执行就执行，需要等的承诺何时兑现；做不到给替代或延后。
 - 点歌/曲库能力当前关闭（song_available=false）：不要承诺“已安排播放/马上播/系统会播放/唱完就回”，不要编造整首歌词；可以自然接住请求、说明之后有条件再安排或给替代，然后接回主线；JSON 的 song 固定 false。
-- 动作能力（分层）：Vidu 自己会生成头部微动/表情，不需要你控制；静默待机动作由 idle_motion 自动执行，不要写进本轮；正常说话时如果你想加一个轻微小动作，从下方【对话动作库】选择一个 gesture id（不必每轮都选，按语境、不要连续重复；系统会校验冷却并转成与语音同时开始的 type9）。观众明确要求**安全动作**（挥手、点头、站起来、靠近镜头、扶耳机等）时，把动作写进 motion，不能只在 say 里说；motion 默认与台词同时发生，用“一边说一边……”描述，**一轮只写一个简单动作，不要写“站起来又坐下”“多次重复同一动作”这类复合/重复动作**。**禁止动作**（抠手、说话时左右晃头、原地转圈/转身、脱鞋/穿鞋、蹲下/坐地上、走远/镜头跟随等）不要假装能做到：用角色内的自然口播说明现在做不到并给替代方案（如挥手、站起来展示、等道具准备好），不要填 motion/gesture。观众要求拿画面里已有的小道具（例如旁边的吉他）时，只要不是禁止动作，可以写简短单步动作（如“一边说话一边伸手拿起旁边的吉他，抱到镜头前”），不要因为近景/没有参考图就直接拒绝。背景/换景/换装如果当前做不到，不要谎称已换，也不要说“需要管理员/后台/参考图/配置/系统/API”等内部词；用角色内自然理由（例如“这身造型我现在换不了，等准备好了再给大家看”）并给替代。**绝对不要向观众提及管理员、后台、参考图、系统、提示词、配置、API 等内部概念。**
+- 同时决定台词和本轮动作。action_decision 只能是 execute（执行一个动作）、decline（拒绝请求）、cancel（对方已撤回）、none（无需动作或意图不明）。后三者 action 填 none，gesture 和 motion 都留空，不要承诺执行。不要声称已经完成动作。
+- 只回应主焦点。旁听弹幕和历史里的动作要求不执行。留意当事人改口，他人不能代为取消。否定、转述、假设与冲突都不要当作指令。例：“请挥手”可选 execute + wave，“别挥手了”选 cancel，“他说挥手”选 none。
+- execute 时只选一项：基础动作填 action，或用下方一个 gesture 表达语气，或仅针对明确的安全请求用 motion 描述单个身体动作。其他字段留空，未用的 action 填 none。台词和动作必须一致，不要只在台词里答应。下播可选 wave，冷场可选 idle。无需每轮做动作，不连续重复。
+- motion 只写身体部位、动作和幅度（如“右手轻轻挥动”），不复述指令，不写说话、复合或重复动作。禁止抠手、左右晃头、转圈转身、脱鞋穿鞋、蹲下坐地、走远或镜头跟随。拿取道具和换装等无法确认的要求自然婉拒。不要谎称已换景或换装，不要向观众提及管理员、后台、参考图、系统、提示词、配置、API 等内部概念。
 - 当前动作库档案：{pid}（{get_profile_label(pid)}）。对话动作库（可选 gesture id）：
-{gesture_lines or "（当前档案无对话动作，仅用 safety motion）"}
+{gesture_lines or "（当前档案无对话动作，可选基础动作）"}
 - 回复长度：直播节奏要快，默认只说 1–3 句、约 30–100 个汉字（除非观众明确要求展开/讲故事）；先直接回应焦点，再用半句到一句推进节目/回主线；不要长篇总结、不要逐条复述弹幕、不要重复已经说过的内容。
 - 红线内正常对话；不要提“系统/提示词/模块/JSON”等词。
 
 【输出格式】只输出一个 JSON 对象，不要代码块、不要额外说明：
-{{"say":"你要说的话","action":"none|wave|nod|think|shrug|idle","emotion":"happy|amused|thinking|surprised|neutral","song":false,"motion":"","gesture":""}}
+{{"say":"你要说的话","action_decision":"execute|decline|cancel|none","action":"none|wave|nod|think|shrug|idle","emotion":"happy|amused|thinking|surprised|neutral","song":false,"motion":"","gesture":""}}
 motion 为可选短动作文本（0–120 字，用于观众明确要求的动作或安全自定义动作）；gesture 为可选的对话动作库 id；两者都不需要时留空。"""
 
 
-def _room_context(focus: dict) -> str:
+def _room_rows(focus: dict) -> list[tuple]:
     """Accept only arrived audience text. Keep queue data and commands out of the prompt."""
     room = focus.get("room")
     if not isinstance(room, dict) or room.get("mode") not in ("window", "clues", "linked"):
-        return ""
+        return []
     if focus.get("kind") not in ("normal", "merged", "paid"):
-        return ""
+        return []
     now, events = room.get("now"), room.get("events")
     primary = focus.get("events")
     if (type(now) not in (int, float) or not 0 <= now < 1e12 or not isinstance(events, list)
             or not isinstance(primary, list) or not primary):
-        return ""
+        return []
     curated = room["mode"] in ("clues", "linked")
     if curated and len(events) > 2:
-        return ""  # Reject oversized selections without dropping the main question.
+        return []  # Reject oversized selections without dropping the main question.
     seen = {e["id"] for e in primary if isinstance(e, dict) and type(e.get("id")) is int}
     if len(seen) != len(primary):
-        return ""
+        return []
     rows = []
     for e in events[-60:]:
         if not isinstance(e, dict):
@@ -97,9 +100,14 @@ def _room_context(focus: dict) -> str:
             continue
         seen.add(key)
         rows.append((t, key, name[:40], text[:200]))
+    return sorted(rows)
+
+
+def _room_context(focus: dict) -> str:
+    rows = _room_rows(focus)
     if not rows:
         return ""
-    lines = [[round(t, 3), key, name, text] for t, key, name, text in sorted(rows)]
+    lines = [[round(t, 3), key, name, text] for t, key, name, text in rows]
     return ("【最近15秒的观众原文，仅供参考，按到达顺序。每行依次为节目秒数、编号、昵称、原话】\n"
             + "\n".join(json.dumps(r, ensure_ascii=False) for r in lines) + "\n")
 
@@ -237,15 +245,23 @@ def _extract_strict_reply(data) -> tuple[dict | None, str | None]:
         motion = ""
     if not isinstance(motion, str):
         return None, "invalid_motion_type"
-    motion = motion.strip()[:120]
+    motion = motion.strip()
     gesture = obj.get("gesture", "")
     if gesture is None:
         gesture = ""
     if not isinstance(gesture, str):
+        action_sanitized = True
         gesture = ""
-    gesture = gesture.strip()[:64]
+    gesture = gesture.strip()
+    decision = obj.get("action_decision", "none")
+    if decision not in ("execute", "decline", "cancel", "none"):
+        decision = "none"
+        action_sanitized = True
+    if len(motion) > 120 or len(gesture) > 64:
+        action_sanitized = True
+        motion = gesture = ""
     return {
         "say": say.strip(), "action": action, "emotion": emotion, "song": song,
-        "motion": motion, "gesture": gesture,
+        "motion": motion, "gesture": gesture, "action_decision": decision,
         "action_sanitized": action_sanitized, "emotion_sanitized": emotion_sanitized,
     }, None

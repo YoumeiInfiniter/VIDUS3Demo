@@ -1009,8 +1009,7 @@ class B2BackendTests(EngineTestBase):
         self.assertTrue(wait_until(lambda: eng.snapshot(private=True)["turns"] == 1, 1.0, 0.01))
         self.assertEqual(len(llm.calls), 2)
         frames = [f["frame"] for f in vidu.frames if f["frame"].get("type") == 9]
-        self.assertEqual(len(frames), 1)
-        self.assertEqual(frames[0]["payload"]["text_msg"]["content"], "自然看向镜头")
+        self.assertEqual(frames, [])  # 无效动作不得补发 type 9
         # 非布尔 song 被拒绝：不送 TTS，不发货
         tts_before = len(tts.calls)
         frames_before = len(vidu.frames)
@@ -1049,24 +1048,25 @@ class B2BackendTests(EngineTestBase):
         self.assertEqual(res["say"], "好吧，我用大白话回答你：主播叫小满。")
         self.assertEqual(res["action_key"], "none")
         self.assertEqual(res["emotion"], "neutral")
+        self.assertFalse(any(f["frame"].get("type") == 9 for f in vidu.frames))
         self.assertIn("fallback", (root / "rec" / "live_mvp.jsonl").read_text(encoding="utf-8"))
         eng.stop("done", session_id=sid)
 
     def test_streaming_tts_sends_action_first_and_synthesizes_sentences(self):
         root = self.new_root()
-        llm = FakeLLM(reply={"say": "第一句话说得比较长一些，这样首句就会单独成为一段来先合成播放。第二句话也说得比较长一些，留给后面的流式分段继续合成。", "action": "none", "emotion": "happy", "song": False, "motion": "从椅子上站起来，抬手挥一挥"})
+        llm = FakeLLM(reply={"say": "第一句话说得比较长一些，这样首句就会单独成为一段来先合成播放。第二句话也说得比较长一些，留给后面的流式分段继续合成。", "action": "none", "emotion": "happy", "song": False, "action_decision": "execute", "motion": "右手轻轻挥动"})
         tts = FakeTTS(pcm_bytes=4800)
         eng, vidu, _, _, _ = self.make(root, llm=llm, tts=tts, streaming_tts=True)
         started = eng.start(request_id="req-stream", client_id="page")
         sid = started["session_id"]
         res = eng.turn(
-            {"kind": "normal", "events": [{"speaker": "甲", "text": "站起来挥挥手", "kind": "normal"}]}, {},
+            {"kind": "normal", "events": [{"speaker": "甲", "text": "给我挥挥手", "kind": "normal"}]}, {},
             session_id=sid, request_id="req-stream-t", turn_id="t-stream",
         )
         self.assertTrue(res["ok"], res)
         self.assertTrue(res.get("streaming_tts"))
         self.assertEqual(res["segments"], 2)
-        self.assertEqual(res["action"], "从椅子上站起来，抬手挥一挥")
+        self.assertEqual(res["action"], "右手轻轻挥动")
         self.assertTrue(wait_until(lambda: eng.snapshot(private=True)["turns"] == 1, 2.0, 0.01))
         self.assertEqual(len(tts.calls), 2, "first sentence + rest sentence")
         pb = eng.playback_state(session_id=sid, client_id="page")
@@ -1078,37 +1078,125 @@ class B2BackendTests(EngineTestBase):
         types = [f.get("type") for f in frames]
         self.assertIn(9, types)
         action_idx = next(i for i, f in enumerate(frames) if f.get("type") == 9)
-        self.assertEqual(frames[action_idx]["payload"]["text_msg"]["content"], "从椅子上站起来，抬手挥一挥")
+        self.assertEqual(frames[action_idx]["payload"]["text_msg"]["content"], "右手轻轻挥动")
         # 首句播放日志/历史正常，playback_end 标记 streaming_tts
         log_txt = (root / "rec" / "live_mvp.jsonl").read_text(encoding="utf-8")
         self.assertIn('"streaming_tts": true', log_txt)
         self.assertIn('"event": "playback_end"', log_txt)
         eng.stop("done", session_id=sid)
 
-    def test_action_fallback_when_model_only_says_action_in_text(self):
-        root = self.new_root()
-        llm = FakeLLM(reply={"say": "好呀，我站起来给大家挥挥手！", "action": "none", "emotion": "happy", "song": False, "motion": ""})
-        eng, vidu, _, _, _ = self.make(root, llm=llm, streaming_tts=True)
-        started = eng.start(request_id="req-act", client_id="page")
-        sid = started["session_id"]
-        res = eng.turn(
-            {"kind": "voice", "events": [{"speaker": "主人", "text": "主播你站起来给大家挥挥手", "kind": "voice"}]}, {},
-            session_id=sid, request_id="req-act-t", turn_id="t-act",
-        )
+    def _check_reply_action(self, focus, reply, expected="", *, streaming=True, thinking=False):
+        llm = FakeLLM(reply=reply)
+        eng, vidu, _, tts, _ = self.make(llm=llm, streaming_tts=streaming, thinking_action=thinking)
+        sid = eng.start(request_id="s", client_id="page")["session_id"]
+        res = eng.turn(focus, {}, session_id=sid, request_id="req", turn_id="turn")
         self.assertTrue(res["ok"], res)
-        self.assertEqual(res.get("action_source"), "focus_action_fallback")
-        self.assertIn("站起来", res["action"])
-        self.assertIn("挥挥手", res["action"])
-        self.assertTrue(wait_until(lambda: eng.snapshot(private=True)["turns"] == 1, 2.0, 0.01))
-        frames = [f["frame"] for f in vidu.frames if f["live_id"] == started["live_id"] and f["frame"].get("type") == 9]
-        self.assertIn("挥挥手", frames[0]["payload"]["text_msg"]["content"])
-        log_txt = (root / "rec" / "live_mvp.jsonl").read_text(encoding="utf-8")
-        self.assertIn("action_fallback_from_focus", log_txt)
-        eng.stop("done", session_id=sid)
+        self.assertTrue(wait_until(lambda: eng.snapshot(private=True)["turns"] == 1))
+        frames = [e["frame"] for e in vidu.frames]
+        moves = [f["payload"]["text_msg"] for f in frames if f["type"] == 9]
+        actual = [m["content"] for m in moves if not m["msg_id"].startswith("thinking-")]
+        self.assertEqual(len(moves), len(actual) + int(thinking))
+        self.assertEqual(actual, [expected] if expected else [])
+        self.assertEqual(res["action"], expected)
+        self.assertEqual([f["payload"]["text_msg"]["content"] for f in frames if f["type"] == 10], [res["say"]])
+        self.assertEqual("".join(c["text"] for c in tts.calls), res["say"])
+        self.assertEqual(eng._session.memory.export()["events"][-1]["host"], res["say"])
+        self.assertEqual(len(llm.calls), 1)
+        self.assertIn("action_decision", llm.calls[0][0]["content"])
+        self.assertTrue(eng.stop("done", session_id=sid)["ended"])
+        return res
+
+    def test_no_action_from_speech_or_viewer_text(self):
+        for kind, text, say in [
+            ("voice", "别挥手了", "好，不挥了。"),
+            ("normal", "他说“挥手”，只是转述", "明白，你在转述。"),
+            ("normal", "如果我让你挥手，你会怎么回答？", "我会先问你向谁打招呼。"),
+            ("paid", "请挥手", "这次先不挥啦。"),
+            ("voice", "不用点头", "听到了。"),
+            ("voice", "帮我拿起吉他", "咱们先聊聊音乐。"),
+        ]:
+            with self.subTest(text=text):
+                f = dict(kind=kind, events=[dict(speaker="甲", text=text)])
+                res = self._check_reply_action(f, dict(say=say, action="none"), thinking=True)
+                self.assertEqual(res["say"], say)
+
+    def test_only_explicit_single_valid_action_is_sent(self):
+        f = dict(kind="voice", events=[dict(speaker="主人", text="挥个手吧")])
+        for streaming in (False, True):
+            reply = dict(say="好，我挥挥手！", action_decision="execute", action="wave")
+            res = self._check_reply_action(f, reply, "自然地面向镜头挥挥手", streaming=streaming)
+            self.assertEqual(res["action_decision"], "execute")
+            self.assertEqual(res["say"], reply["say"])
+            for fields in [dict(action_decision="cancel"), dict(action_decision="decline"),
+                           dict(action_decision="none"), dict(action_decision="maybe"),
+                           dict(action_decision=None), dict(action_decision=["execute"]),
+                           dict(gesture="hair_tuck"), dict(motion="转一圈"),
+                           dict(say="不挥手啦。"), dict(action="nod")]:
+                with self.subTest(streaming=streaming, fields=fields):
+                    res = self._check_reply_action(f, {**reply, **fields}, streaming=streaming)
+                    self.assertNotIn("我挥挥手", res["say"])
+                    self.assertEqual(res["action_key"], "none")
+
+    def test_missing_blocked_or_malformed_target_does_not_promise(self):
+        f = dict(kind="normal", events=[dict(speaker="甲", text="请挥手")])
+        for fields in [dict(), dict(action="wave"), dict(gesture="no-such-id", action_decision="execute"),
+                       dict(motion="挥手" * 70, action_decision="execute"), dict(action_decision="execute")]:
+            with self.subTest(fields=fields):
+                res = self._check_reply_action(f, dict(say="好呀，跟你挥个手！", **fields))
+                self.assertNotIn("挥个手", res["say"])
+
+    def test_merged_and_linked_corrections_only_veto_never_trigger(self):
+        main = dict(id=1, speaker="小梨", kind="normal", text="给我挥手好吗？")
+        correction = dict(id=2, speaker="小梨", kind="normal", text="更正，别挥手了", t=2, status="pending")
+        yes = dict(say="我来挥挥手！", action_decision="execute", action="wave")
+        self._check_reply_action(dict(kind="merged", events=[main, correction]), yes)
+        room = dict(mode="linked", now=3, events=[correction])
+        f = dict(kind="normal", events=[main], room=room)
+        self._check_reply_action(f, yes)
+        self._check_reply_action(f, dict(say="好，不挥了。", action_decision="cancel", motion="右手挥动"))
+        correction["t"] = 4  # future references cannot veto
+        self._check_reply_action(f, yes, "自然地面向镜头挥挥手")
+        correction["t"] = 2
+        correction["speaker"] = "小陈"
+        self._check_reply_action(f, yes, "自然地面向镜头挥挥手")
+        correction["text"] = "@小梨 让她挥手"
+        main["text"] = "讲个笑话吧"
+        self._check_reply_action(f, dict(say="听我讲。", action_decision="none"))
+
+    def test_withdrawal_can_omit_original_action_name(self):
+        f = dict(kind="normal", events=[dict(id=1, speaker="小梨", text="给我比个心吧")])
+        yes = dict(say="好，我给你比个心！", action_decision="execute", motion="双手在胸前比心")
+        for text in ("算了算了，别比了。", "更正，取消吧", "不用做了"):
+            with self.subTest(text=text):
+                f["room"] = dict(mode="linked", now=3, events=[
+                    dict(id=2, t=2, kind="normal", status="pending", speaker="小梨", text=text)])
+                res = self._check_reply_action(f, yes)
+                self.assertEqual(res["action_source"], "viewer_withdrew")
+                self.assertNotIn("给你比个心", res["say"])
+
+    def test_action_fails_closed_without_suppressing_ordinary_conversation(self):
+        f = dict(kind="normal", events=[dict(speaker="阿梨", text="能不能挥挥手？")])
+        yes = dict(say="好呀，我挥挥手！", action_decision="execute", action="wave")
+        self._check_reply_action(f, yes, "自然地面向镜头挥挥手")
+        for text in ("不要挥手了", "如果我让你挥手呢？", "他说“挥手”", "算了，不用了"):
+            with self.subTest(text=text):
+                f["events"][0]["text"] = text
+                self._check_reply_action(f, yes)
+        f["events"][0]["text"] = "你当时怎么发现的？"
+        story = "我拿起手机一看，原来是闹钟。"
+        res = self._check_reply_action(f, dict(say=story, action_decision="none"))
+        self.assertEqual(res["say"], story)
+        f["events"][0]["text"] = "给我比个心吧"
+        for motion in ("先比心再挥手", "比心，然后站起来", "不比心了", "请问你能比心吗？"):
+            with self.subTest(motion=motion):
+                res = self._check_reply_action(f, dict(say="好，我给你比个心。", action_decision="execute", motion=motion))
+                self.assertNotIn("给你比个心", res["say"])
+        self._check_reply_action(f, dict(say="我给你比个心！", action_decision="execute",
+                                         motion="双手在胸前比心"), "双手在胸前比心")
 
     def test_avoided_actions_blocked_and_gesture_library_cooldown(self):
         root = self.new_root()
-        llm = FakeLLM(reply={"say": "好呀，我转个圈给大家看！", "action": "none", "emotion": "happy", "song": False, "motion": "", "gesture": ""})
+        llm = FakeLLM(reply={"say": "好呀，我转个圈给大家看！", "action_decision": "execute", "action": "none", "emotion": "happy", "song": False, "motion": "原地转一圈", "gesture": ""})
         eng, vidu, _, _, _ = self.make(root, llm=llm, streaming_tts=True)
         started = eng.start(request_id="req-act2", client_id="page", gesture_profile="closeup_emotional_female")
         sid = started["session_id"]
@@ -1117,12 +1205,12 @@ class B2BackendTests(EngineTestBase):
             session_id=sid, request_id="req-act2-t", turn_id="t-act2",
         )
         self.assertTrue(res["ok"], res)
-        self.assertNotEqual(res.get("action_source"), "focus_action_fallback")
-        self.assertNotIn("转一圈", res.get("action", ""))
+        self.assertEqual(res["action"], "")
+        self.assertNotIn("转个圈", res["say"])
         log_txt = (root / "rec" / "live_mvp.jsonl").read_text(encoding="utf-8")
         self.assertIn("action_avoided", log_txt)
         # LLM gesture from conversation library works, then cooldown suppresses immediate repeat
-        llm.reply = {"say": "你怎么这么说呀。", "action": "none", "emotion": "happy", "song": False, "motion": "", "gesture": "hair_tuck"}
+        llm.reply = {"say": "你怎么这么说呀。", "action": "none", "emotion": "happy", "song": False, "motion": "", "gesture": "hair_tuck", "action_decision": "execute"}
         res2 = eng.turn({"kind": "normal", "events": [{"speaker": "甲", "text": "夸夸你", "kind": "normal"}]}, {},
                         session_id=sid, request_id="req-act2-t2", turn_id="t-act2-2")
         self.assertTrue(res2["ok"], res2)
@@ -1137,9 +1225,9 @@ class B2BackendTests(EngineTestBase):
         self.assertIn("gesture_skipped", log_txt)
         eng.stop("done", session_id=sid)
 
-    def test_closing_kind_prompts_farewell_and_defaults_wave(self):
+    def test_closing_kind_prompts_farewell_and_selects_wave(self):
         root = self.new_root()
-        llm = FakeLLM(reply={"say": "今天就到这里，谢谢大家，下次再见！", "action": "none", "emotion": "happy", "song": False, "motion": ""})
+        llm = FakeLLM(reply={"say": "今天就到这里，谢谢大家，下次再见！", "action_decision": "execute", "action": "wave", "emotion": "happy", "song": False, "motion": ""})
         eng, vidu, _, _, _ = self.make(root, llm=llm, streaming_tts=True)
         started = eng.start(request_id="req-close", client_id="page")
         sid = started["session_id"]
@@ -1150,15 +1238,15 @@ class B2BackendTests(EngineTestBase):
         )
         self.assertTrue(res["ok"], res)
         self.assertEqual(res["action"], "自然地面向镜头挥挥手")
-        self.assertEqual(res.get("action_source"), "closing_default_wave")
+        self.assertEqual(res.get("action_source"), "action_key")
         self.assertIn("下播收尾", llm.calls[0][-1]["content"])
         self.assertFalse(res["song"])
         self.assertTrue(wait_until(lambda: eng.snapshot(private=True)["turns"] == 1, 2.0, 0.01))
         eng.stop("done", session_id=sid)
 
-    def test_idle_topic_kind_prompt_direction_and_default_idle_action(self):
+    def test_idle_topic_kind_prompt_direction_and_selected_idle_action(self):
         root = self.new_root()
-        llm = FakeLLM(reply={"say": "趁着这会儿，咱们来聊聊：圣诞礼物里你最想收到什么？", "action": "none", "emotion": "happy", "song": False, "motion": ""})
+        llm = FakeLLM(reply={"say": "趁着这会儿，咱们来聊聊：圣诞礼物里你最想收到什么？", "action_decision": "execute", "action": "idle", "emotion": "happy", "song": False, "motion": ""})
         eng, vidu, _, _, _ = self.make(root, llm=llm, streaming_tts=True)
         started = eng.start(request_id="req-idle", client_id="page")
         sid = started["session_id"]
@@ -1168,7 +1256,7 @@ class B2BackendTests(EngineTestBase):
             session_id=sid, request_id="req-idle-t", turn_id="t-idle",
         )
         self.assertTrue(res["ok"], res)
-        self.assertEqual(res.get("action_source"), "idle_topic_default")
+        self.assertEqual(res.get("action_source"), "action_key")
         self.assertEqual(res["action"], "自然看向镜头，表情放松")
         prompt = llm.calls[0][-1]["content"]
         self.assertIn("冷场自启话题", prompt)
@@ -1212,27 +1300,9 @@ class B2BackendTests(EngineTestBase):
         frames = [f["frame"] for f in vidu.frames if f["live_id"] == started["live_id"] and f["frame"].get("type") == 9]
         self.assertTrue(frames, "type9 sent")
         self.assertIn("思考", frames[0]["payload"]["text_msg"]["content"])
-        self.assertGreaterEqual(len(frames), 2, "thinking action + actual action")
+        self.assertEqual(len(frames), 1, "思考动作与本轮表达动作相互独立")
         log_txt = (root / "rec" / "live_mvp.jsonl").read_text(encoding="utf-8")
         self.assertIn("thinking_action_sent", log_txt)
-        eng.stop("done", session_id=sid)
-
-    def test_guitar_voice_request_falls_back_to_single_pick_action(self):
-        root = self.new_root()
-        llm = FakeLLM(reply={"say": "好，我拿起来给你看看。", "action": "none", "emotion": "happy", "song": False, "motion": "", "gesture": ""})
-        tts = FakeTTS(pcm_bytes=4800)
-        eng, vidu, _, _, _ = self.make(root, llm=llm, tts=tts, streaming_tts=True, thinking_action=False)
-        started = eng.start(request_id="req-guitar", client_id="page", gesture_profile="closeup_emotional_female")
-        sid = started["session_id"]
-        res = eng.turn({"kind": "voice", "events": [{"speaker": "主人", "text": "帮我把画面左侧那把吉他拿起来", "kind": "voice"}]}, {},
-                       session_id=sid, request_id="req-guitar-t", turn_id="t-guitar")
-        self.assertTrue(res["ok"], res)
-        self.assertEqual(res.get("action_source"), "focus_action_fallback")
-        self.assertIn("吉他", res["action"])
-        self.assertNotIn("走到", res["action"])
-        self.assertTrue(wait_until(lambda: eng.snapshot(private=True)["turns"] == 1, 2.0, 0.01))
-        frames = [f["frame"] for f in vidu.frames if f["live_id"] == started["live_id"] and f["frame"].get("type") == 9]
-        self.assertIn("吉他", frames[0]["payload"]["text_msg"]["content"])
         eng.stop("done", session_id=sid)
 
     def test_theme_transition_prompt_and_session_archive(self):
@@ -1320,7 +1390,12 @@ class B2BackendTests(EngineTestBase):
                 old_block.wait(3.0)
 
         llm.on_chat = on_chat
-        llm.reply_fn = lambda fake, messages: {"say": "旧台词不应出现" if "OLD-BLOCK" in messages[-1]["content"] else "语音回复完成", "action": "nod", "emotion": "happy", "song": False}
+        def reply(fake, messages):
+            if "OLD-BLOCK" in messages[-1]["content"]:
+                return dict(say="旧台词不应出现", action_decision="execute", action="wave")
+            return dict(say="语音回复完成", action_decision="cancel", action="none")
+
+        llm.reply_fn = reply
         eng, vidu, _, tts, _ = self.make(root, llm=llm, turn_wait_seconds=1.0)
         started = eng.start(request_id="req-ptt", client_id="page")
         sid = started["session_id"]
@@ -1359,6 +1434,7 @@ class B2BackendTests(EngineTestBase):
         texts = [f["frame"].get("payload", {}).get("text_msg", {}).get("content") for f in vidu.frames if f["frame"].get("type") == 10]
         self.assertIn("语音回复完成", texts)
         self.assertNotIn("旧台词不应出现", texts)
+        self.assertFalse(any(f["frame"].get("type") == 9 for f in vidu.frames))
         eng.stop("done", session_id=sid)
 
     def test_tts_failure_does_not_send_or_write_history_unplayed(self):
@@ -1434,6 +1510,7 @@ class C1InterleavingTests(EngineTestBase):
         llm.on_chat = on_chat
         llm.reply_fn = lambda fake, messages: {
             "say": "A-BLOCK-SAY" if "A-BLOCK" in messages[-1]["content"] else "B-OK-SAY",
+            "action_decision": "execute",
             "action": "wave" if "A-BLOCK" in messages[-1]["content"] else "nod",
             "emotion": "happy", "song": False,
         }

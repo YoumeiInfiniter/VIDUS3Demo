@@ -2428,7 +2428,7 @@ function finishRealTurn(focus, data, token) {
     song: false, songRequested, songAvailable, timings: data.timings,
   });
   state.idleSince = null; state.nextIdleAt = null; state.idleActionIdx = 0; state.idleActionShown = null;
-  addLog(`[真实] 第 ${state.turn} 轮完成：LLM ${data.timings && data.timings.llm_s}s / TTS ${data.timings && data.timings.tts_s}s / 音频 ${duration.toFixed(1)}s / 动作 ${data.action}`);
+  addLog(`[真实] 第 ${state.turn} 轮完成：LLM ${data.timings && data.timings.llm_s}s / TTS ${data.timings && data.timings.tts_s}s / 音频 ${duration.toFixed(1)}s / 动作 ${data.action || "无回应动作"}`);
   if (songRequested || data.song) {
     addLog(`点歌请求已收到：预渲染曲库未接入（song_available=${songAvailable ? 'true' : 'false'}），未安排/未承诺播放。` + (data.song ? '（后端返回值异常，前端仍不承诺播放）' : ''));
   }
