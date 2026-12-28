@@ -1218,6 +1218,103 @@ class B2BackendTests(EngineTestBase):
         eng._clock, eng._sleep = time.monotonic, FAST_SLEEP
         self.assertTrue(eng.stop("done", session_id=sid)["ended"])
 
+    def test_streaming_pacing_diagnostics_and_non_integer_tail(self):
+        reply = dict(
+            say="第一句话说得稍微长一点吧，这样它就会单独成为首段来播放给观众听。第二句话也稍微长一点吧，留给后面的流式分段继续合成和发送出去。",
+            action_decision="none", action="none", emotion="neutral", song=False)
+        eng, vidu, _, tts, root = self.make(llm=FakeLLM(reply=reply), tts=FakeTTS(pcm_bytes=7200),
+                                             streaming_tts=True, thinking_action=False,
+                                             pcm_chunk_interval=0.1, pcm_chunk_bytes=4800, pcm_tail_chunks=0)
+        sid = eng.start(request_id="s", client_id="page")["session_id"]
+        clock = {"t": 0.0}
+        returned = threading.Event()
+        times = []
+
+        def on_binary(ws, data):
+            if not returned.wait(1):
+                raise TimeoutError("turn response missing")
+            times.append(round(clock["t"], 3))
+            clock["t"] += 0.03
+
+        eng._clock = lambda: clock["t"]
+        eng._sleep = lambda dt: clock.__setitem__("t", clock["t"] + dt)
+        vidu.on_ws_send_binary = on_binary
+        res = eng.turn({"kind": "normal", "events": [{"speaker": "甲", "text": "讲讲"}]},
+                       {"actionTiming": "lead"}, session_id=sid, request_id="req", turn_id="t")
+        returned.set()
+        self.assertTrue(res["ok"], res)
+        self.assertEqual(res["segments"], 2)
+        self.assertTrue(wait_until(lambda: eng.playback_state()["last"]))
+        last = eng.playback_state()["last"]
+        eng._clock, eng._sleep = time.monotonic, FAST_SLEEP
+        self.assertEqual(times, [0.0, 0.1, 0.13, 0.23])
+        pacing = last["pacing"]
+        self.assertEqual(pacing["packets"], 4)
+        self.assertEqual([s["packets"] for s in pacing["segments"]], [2, 2])
+        self.assertEqual(pacing["segments"][0]["first_packet_s"], 0.0)
+        self.assertEqual(pacing["segments"][0]["last_packet_s"], 0.1)
+        self.assertEqual(pacing["segments"][1]["first_packet_s"], 0.13)
+        self.assertTrue(all("ready_s" in s and "queue_wait_s" in s for s in pacing["segments"]))
+        self.assertLessEqual(pacing["max_gap_s"], 0.101)
+        log_txt = (root / "rec" / "live_mvp.jsonl").read_text(encoding="utf-8")
+        self.assertIn('"pacing"', log_txt)
+        self.assertTrue(eng.stop("done", session_id=sid)["ended"])
+
+    def test_streaming_pacing_records_slow_segment_starvation(self):
+        reply = dict(
+            say="第一句话说得稍微长一点吧，这样它就会单独成为首段来播放给观众听。第二句话也稍微长一点吧，留给后面的流式分段继续合成和发送出去。",
+            action_decision="none", action="none", emotion="neutral", song=False)
+        gate, entered = threading.Event(), threading.Event()
+        tts = FakeTTS(pcm_bytes=480)
+
+        def on_tts(fake, text, idx):
+            if idx == 1:
+                entered.set()
+                gate.wait(2)
+
+        tts.on_tts = on_tts
+        eng, vidu, _, _, _ = self.make(llm=FakeLLM(reply=reply), tts=tts,
+                                        streaming_tts=True, thinking_action=False,
+                                        pcm_chunk_interval=0.01, pcm_chunk_bytes=480, pcm_tail_chunks=0)
+        sid = eng.start(request_id="s", client_id="page")["session_id"]
+        res = eng.turn({"kind": "normal", "events": [{"speaker": "甲", "text": "讲讲"}]},
+                       {"actionTiming": "lead"}, session_id=sid, request_id="req", turn_id="t")
+        self.assertTrue(res["ok"], res)
+        self.assertTrue(entered.wait(1.0))
+        time.sleep(0.08)
+        gate.set()
+        self.assertTrue(wait_until(lambda: eng.playback_state()["last"], 1.5, 0.01))
+        pacing = eng.playback_state()["last"]["pacing"]
+        self.assertGreaterEqual(pacing["segments"][1]["starve_wait_s"], 0.05)
+        self.assertGreaterEqual(pacing["max_gap_s"], 0.05)
+        self.assertTrue(eng.stop("done", session_id=sid)["ended"])
+
+    def test_streaming_pacing_logged_on_interrupt(self):
+        reply = dict(say="这一段话会比较长，用来测试打断时也会留下节拍诊断。", action_decision="none",
+                     action="none", emotion="neutral", song=False)
+        entered, release = threading.Event(), threading.Event()
+        eng, vidu, _, _, _ = self.make(llm=FakeLLM(reply=reply), tts=FakeTTS(pcm_bytes=24000),
+                                        streaming_tts=True, thinking_action=False,
+                                        pcm_chunk_interval=0.05, pcm_chunk_bytes=4800, pcm_tail_chunks=0)
+        sid = eng.start(request_id="s", client_id="page")["session_id"]
+
+        def on_binary(ws, data):
+            entered.set()
+            if not release.wait(1):
+                raise TimeoutError("release missing")
+
+        vidu.on_ws_send_binary = on_binary
+        res = eng.turn({"kind": "normal", "events": [{"speaker": "甲", "text": "讲讲"}]},
+                       {"actionTiming": "lead"}, session_id=sid, request_id="req", turn_id="t")
+        self.assertTrue(res["ok"], res)
+        self.assertTrue(entered.wait(1.0))
+        eng.interrupt(session_id=sid, turn_id=res["turn_id"], reason="ptt")
+        release.set()
+        self.assertTrue(wait_until(lambda: (eng.playback_state()["last"] or {}).get("status") == "interrupted", 1.5, 0.01))
+        last = eng.playback_state()["last"]
+        self.assertGreaterEqual(last["pacing"]["packets"], 1)
+        self.assertTrue(eng.stop("done", session_id=sid)["ended"])
+
     def test_short_first_segment_never_schedules_a_late_second_action(self):
         for size, expected in ((4800, 0), (9600, 100)):
             reply = dict(say="好，我挥挥手！" + "接下来聊聊天。" * 9, action_decision="execute", action="wave")
@@ -1793,10 +1890,40 @@ class B2BackendTests(EngineTestBase):
         frames = [f["frame"] for f in vidu.frames if f["live_id"] == started["live_id"] and f["frame"].get("type") == 9]
         self.assertTrue(frames, "type9 sent")
         self.assertIn("思考", frames[0]["payload"]["text_msg"]["content"])
+        self.assertNotIn("歪", frames[0]["payload"]["text_msg"]["content"])
         self.assertEqual(len(frames), 1, "思考动作与本轮表达动作相互独立")
         log_txt = (root / "rec" / "live_mvp.jsonl").read_text(encoding="utf-8")
         self.assertIn("thinking_action_sent", log_txt)
         eng.stop("done", session_id=sid)
+
+    def test_thinking_action_skips_within_one_second_after_playback(self):
+        root = self.new_root()
+        llm = FakeLLM(reply={"say": "一句话。", "action_decision": "none", "action": "none",
+                             "emotion": "neutral", "song": False})
+        eng, vidu, _, tts, _ = self.make(root, llm=llm, tts=FakeTTS(pcm_bytes=4800),
+                                          streaming_tts=True, thinking_action=True,
+                                          pcm_chunk_interval=0.002, pcm_tail_chunks=0)
+        sid = eng.start(request_id="req-think-skip", client_id="page")["session_id"]
+        focus = {"kind": "normal", "events": [{"speaker": "甲", "text": "在吗", "kind": "normal"}]}
+        r1 = eng.turn(focus, {}, session_id=sid, request_id="t1", turn_id="t1")
+        self.assertTrue(r1["ok"], r1)
+        self.assertTrue(wait_until(lambda: (eng.playback_state()["last"] or {}).get("status") == "sent", 1.0, 0.01))
+        r2 = eng.turn(focus, {}, session_id=sid, request_id="t2", turn_id="t2")
+        self.assertTrue(r2["ok"], r2)
+        self.assertTrue(wait_until(lambda: (eng.playback_state()["last"] or {}).get("turn_id") == "t2"
+                                   and eng.playback_state()["last"].get("status") == "sent", 1.0, 0.01))
+        log_txt = (root / "rec" / "live_mvp.jsonl").read_text(encoding="utf-8")
+        self.assertIn("thinking_action_skipped", log_txt)
+        self.assertEqual(sum(1 for f in vidu.frames
+                             if f["frame"].get("type") == 9 and f["frame"].get("payload", {}).get("text_msg", {}).get("msg_id", "").startswith("thinking-")), 1)
+        time.sleep(1.05)
+        r3 = eng.turn(focus, {}, session_id=sid, request_id="t3", turn_id="t3")
+        self.assertTrue(r3["ok"], r3)
+        self.assertTrue(wait_until(lambda: (eng.playback_state()["last"] or {}).get("turn_id") == "t3"
+                                   and eng.playback_state()["last"].get("status") == "sent", 1.0, 0.01))
+        self.assertEqual(sum(1 for f in vidu.frames
+                             if f["frame"].get("type") == 9 and f["frame"].get("payload", {}).get("text_msg", {}).get("msg_id", "").startswith("thinking-")), 2)
+        self.assertTrue(eng.stop("done", session_id=sid)["ended"])
 
     def test_theme_transition_prompt_and_session_archive(self):
         root = self.new_root()

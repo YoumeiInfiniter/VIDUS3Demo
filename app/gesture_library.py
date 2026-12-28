@@ -55,7 +55,7 @@ def get_profile_label(profile_id: str | None) -> str:
 def thinking_motion_for(profile_id: str | None) -> str:
     prof = get_profile(profile_id)
     t = str(prof.get("thinking_motion") or "").strip()
-    return t or "自然看向镜头，轻轻歪一下头，身体保持轻微呼吸晃动，像在思考怎么回应"
+    return t or "自然看向镜头，身体保持轻微呼吸晃动，像在思考怎么回应"
 
 
 def idle_motion_for(profile_id: str | None) -> dict:

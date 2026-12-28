@@ -1978,6 +1978,8 @@ test('real idle sends periodic type9 micro actions to avoid frozen frame', async
   await enterRealMode(p);
   p.click('btnStart');
   await p.advance(300);
+  assert(p.fetchCallsFor('/api/vidu/control/action').length === 0, 'no immediate micro action right after start');
+  await p.advance(4300);
   const actions = p.fetchCallsFor('/api/vidu/control/action');
   assert(actions.length >= 1, 'idle micro action sent when idle');
   const body = JSON.parse(actions[0].body);
@@ -2001,9 +2003,37 @@ test('idle micro action interval can be set (default 4s)', async () => {
   p.click('btnStart');
   await p.advance(300);
   const n1 = p.fetchCallsFor('/api/vidu/control/action').length;
+  eq(n1, 0, 'first micro action waits for the configured interval');
   await p.advance(3000);
   const n2 = p.fetchCallsFor('/api/vidu/control/action').length;
   assert(n2 > n1, 'next micro action fires after ~3s: ' + n1 + ' -> ' + n2);
+  assert(p.errors.length === 0, 'no JS errors: ' + p.errors.join('\n'));
+});
+
+test('memory log distinguishes skip reason, local source and background cost', async () => {
+  const backend = makeRealBackend({
+    turn: (body) => ({
+      ok: true, status: 200, json: async () => ({
+        ok: true, say: '没找到依据，我先确认一下。', action: 'none', emotion: 'neutral',
+        song: false, song_available: false, song_requested: false, audio_duration_s: 0.2,
+        session_id: body.session_id, turn_id: body.turn_id, request_id: body.request_id,
+        status: 'playing', timings: { llm_s: 0.01, tts_s: 0.01, total_to_play_s: 0.02 },
+        memory_report: { state: 'skip', sources: [], reason: 'voice_no_named', source: 'local_named' },
+      }),
+    }),
+  });
+  const p = makePage({ fetch: backend.fetch, autoOpening: false });
+  await p.flush(10);
+  await enterRealMode(p);
+  p.click('btnStart');
+  await p.advance(150);
+  p.call('injectDanmaku', { speaker: '主人', text: '老周是干啥的', kind: 'voice', amount: 0 }, 'manual');
+  await p.advance(150);
+  await p.flush(12);
+  const log = p.state().logs.find(l => l.includes('[本场记忆]')) || '';
+  assert(log.includes('语音未点名或未匹配到本场观众'), 'reason shown: ' + log);
+  assert(log.includes('本场点名规则'), 'source shown: ' + log);
+  assert(log.includes('后台预取或向量账本仍可能产生费用'), 'skip does not imply zero background cost: ' + log);
   assert(p.errors.length === 0, 'no JS errors: ' + p.errors.join('\n'));
 });
 

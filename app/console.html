@@ -2393,7 +2393,7 @@ function maybeSendIdleMicroAction() {
   if (state.events.some(e => e.status === 'pending')) return;
   if (state.auto.active || (state.timelineEnabled && state.events.some(e => e.status === 'scheduled'))) return;
   const microInterval = Math.max(1, Math.min(60, Number(state.config.idleMicroInterval) || 4));
-  if (!state.idleMicroAt) state.idleMicroAt = state.clock;
+  if (!state.idleMicroAt) { state.idleMicroAt = state.clock + microInterval; return; }
   if (state.clock < state.idleMicroAt) return;
   state.idleMicroAt = state.clock + microInterval;
   const list = IDLE_MOTIONS && IDLE_MOTIONS.length ? IDLE_MOTIONS : ['自然眨眼，轻轻呼吸，身体微微晃动'];
@@ -2542,10 +2542,21 @@ async function generateRealReply(focus) {
       throw new Error(data.error || data.code || ('HTTP ' + res.status));
     }
     if (data.memory_report) {
-      const {state:step, sources} = data.memory_report;
+      const {state:step, sources = [], reason = '', source = ''} = data.memory_report;
       const why = {ready:'向量已就绪', cold:'追问未就绪，沿用规则', incomplete:'历史未就绪，沿用规则',
-        failed:'向量不可用，沿用规则', skip:'未进入向量筛选，沿用规则'};
-      addLog('[本场记忆] ' + why[step] + (sources.length ? ' · 引用第 ' + sources.join('、') + ' 轮' : ' · 无旧引文'));
+        failed:'向量不可用，沿用规则', skip:'未使用历史引文', named:'本场点名召回'};
+      const reasons = {kind_skipped:'开场/收尾/冷场不查历史', voice_no_named:'语音未点名或未匹配到本场观众',
+        named_not_matched:'未匹配到本场唯一昵称', named_ambiguous:'同名昵称无法唯一确认',
+        named_no_evidence:'点名观众暂无可用的已发原话', named_not_question:'不是点名提问或纠错承接',
+        query_ineligible:'问题缺少可检索线索', no_owner:'缺少发言人归属', no_documents:'没有可检索历史',
+        no_pool:'候选均在近期窗口或不符合条件', vector_cold:'向量未就绪，沿用规则',
+        vector_failed:'向量服务失败，沿用规则', vector_incomplete:'向量索引不完整，沿用规则'};
+      const sourcesText = {local_named:'本场点名规则', rules:'规则记忆', vector:'向量检索'};
+      addLog('[本场记忆] ' + (why[step] || step)
+        + (reason ? ' · 原因 ' + (reasons[reason] || reason) : '')
+        + (source ? ' · 来源 ' + (sourcesText[source] || source) : '')
+        + (sources.length ? ' · 引用第 ' + sources.join('、') + ' 轮' : ' · 无旧引文')
+        + (step === 'skip' ? '（后台预取或向量账本仍可能产生费用）' : ''));
     }
     finishRealTurn(focus, data, token);
   } catch (e) {

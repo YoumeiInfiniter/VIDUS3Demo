@@ -1397,7 +1397,7 @@ class LiveEngine:
             last = None
             if isinstance(getattr(session, "last_playback", None), dict):
                 lp = session.last_playback
-                last = {k: lp.get(k) for k in ("turn_id", "status", "sent_bytes", "total_bytes", "sent_ms", "ended_mono", "error", "action_report")}
+                last = {k: lp.get(k) for k in ("turn_id", "status", "sent_bytes", "total_bytes", "sent_ms", "ended_mono", "error", "action_report", "pacing")}
             return {"ok": True, "active": True, "session_id": session.session_id, "current": current, "last": last}
 
     def verify_last(self) -> dict:
@@ -3024,6 +3024,16 @@ class LiveEngine:
                 return
             if session.playback is not None:
                 return
+            last = session.last_playback or {}
+            ended = last.get("ended_mono") if isinstance(last, dict) else None
+            if ended is not None and self._clock() - ended < 1.0:
+                self._log_live({
+                    "event": "thinking_action_skipped", "session_id": session.session_id,
+                    "live_id": session.live_id, "turn_id": ctx.turn_id,
+                    "reason": "recent_playback",
+                    "since_last_playback_s": round(max(0.0, self._clock() - ended), 3),
+                })
+                return
         text = thinking_motion_for(getattr(session, "gesture_profile", None))
         sent, err, stale = self._send_session_json(
             session,
@@ -3209,8 +3219,13 @@ class LiveEngine:
         if two_part:
             messages[0]["content"] += TWO_PART_INSTRUCTIONS
         if session.memory.vectors:
-            ctx.memory_report = dict(state=session.memory.last_search["state"],
-                                     sources=[ref["source"] for ref in refs])
+            report = dict(state=session.memory.last_search["state"],
+                          sources=[ref["source"] for ref in refs])
+            if report["state"] != "ready":
+                for key in ("reason", "source"):
+                    if session.memory.last_search.get(key):
+                        report[key] = session.memory.last_search[key]
+            ctx.memory_report = report
             self._log_live({"event": "memory_search", "session_id": session.session_id,
                             "turn": ctx.seq_no, **session.memory.last_search})
         if refs:
@@ -3520,7 +3535,7 @@ class LiveEngine:
             session.playback = playback
             play_thread = threading.Thread(
                 target=self._stream_pcm_segments,
-                args=(ctx, segments[1:], first_pcm, playback, first_duration),
+                args=(ctx, segments[1:], first_pcm, playback, first_duration, segments[0]),
                 name=f"vidu-play-{session.session_id[:6]}", daemon=True,
             )
             playback["thread"] = play_thread
@@ -3543,7 +3558,8 @@ class LiveEngine:
         ctx.session.memory.finish(ctx.seq_no, ctx.focus, ctx.config, outcome,
                                   ctx.say, prompt=ctx.user_prompt)
 
-    def _stream_pcm_segments(self, ctx: _TurnContext, rest_segments: list[str], first_pcm: bytes, playback: dict, first_duration: float) -> None:
+    def _stream_pcm_segments(self, ctx: _TurnContext, rest_segments: list[str], first_pcm: bytes, playback: dict,
+                             first_duration: float, first_text: str = "") -> None:
         """播放线程：先发首段 PCM，同时后台并行合成后续句子并续发；历史仅在全部发完后写入。"""
         session = ctx.session
         sent = 0
@@ -3556,6 +3572,21 @@ class LiveEngine:
         actual_duration = first_duration
         seg_q: queue.Queue = queue.Queue()
         _END = object()
+        pacing = {
+            "segments": [], "packets": 0, "first_packet_s": None, "last_packet_s": None,
+            "max_gap_s": 0.0, "tail_sleep_s": 0.0,
+        }
+        last_packet_clock = {"t": None}
+
+        def _mark_packet(t: float) -> None:
+            if pacing["first_packet_s"] is None:
+                pacing["first_packet_s"] = round(t - started, 3)
+            pacing["last_packet_s"] = round(t - started, 3)
+            prev = last_packet_clock["t"]
+            if prev is not None:
+                pacing["max_gap_s"] = max(pacing["max_gap_s"], round(t - prev, 3))
+            last_packet_clock["t"] = t
+            pacing["packets"] += 1
 
         def producer() -> None:
             for seg in rest_segments:
@@ -3570,7 +3601,7 @@ class LiveEngine:
                     if not pcm:
                         raise RuntimeError("empty TTS segment PCM")
                     seg_d = len(pcm) / 2 / 24.0 / 1000.0
-                    seg_q.put(("pcm", pcm, seg, seg_d, round(self._clock() - seg_t0, 2)))
+                    seg_q.put(("pcm", pcm, seg, seg_d, round(self._clock() - seg_t0, 2), self._clock()))
                 except Exception as e:  # noqa: BLE001
                     seg_q.put(("error", f"{type(e).__name__}: {e}"))
                     break
@@ -3589,7 +3620,7 @@ class LiveEngine:
                 "streaming_tts": True,
             })
 
-        def _send_block(pcm: bytes, part: _ReplyPart) -> bool:
+        def _send_block(pcm: bytes, part: _ReplyPart, seg_info: dict | None = None) -> bool:
             nonlocal sent, status, error
             next_due = None
             for offset in range(0, len(pcm), chunk_bytes):
@@ -3607,6 +3638,12 @@ class LiveEngine:
                 with self._lock:
                     if session.playback is playback:
                         playback["sent_bytes"] = sent
+                _mark_packet(chunk_start)
+                if seg_info is not None:
+                    if seg_info.get("first_packet_s") is None:
+                        seg_info["first_packet_s"] = round(chunk_start - started, 3)
+                    seg_info["last_packet_s"] = round(chunk_start - started, 3)
+                    seg_info["packets"] = int(seg_info.get("packets") or 0) + 1
                 next_due = self._pace_pcm(
                     ctx, part, interval, offset + chunk_bytes >= len(pcm), next_due, chunk_start)
             return True
@@ -3619,12 +3656,20 @@ class LiveEngine:
                     producer_thread.start()
                 else:
                     seg_q.put(_END)
-                if _send_block(first_pcm, ctx.first):
+                first_info = {
+                    "index": 0, "chars": len(first_text),
+                    "bytes": len(first_pcm), "audio_s": round(first_duration, 3),
+                    "ready_s": 0.0, "send_start_s": 0.0, "queue_wait_s": 0.0, "starve_wait_s": 0.0,
+                    "first_packet_s": None, "last_packet_s": None, "packets": 0,
+                }
+                pacing["segments"].append(first_info)
+                if _send_block(first_pcm, ctx.first, first_info):
                     first_end = self._clock()
                     while True:
                         if not self._ctx_valid(ctx):
                             status = "interrupted"
                             break
+                        starve_start = self._clock()
                         try:
                             item = seg_q.get(timeout=0.2)
                         except queue.Empty:
@@ -3634,7 +3679,8 @@ class LiveEngine:
                             break
                         if item[0] == "error":
                             raise RuntimeError(f"TTS segment failed: {item[1]}")
-                        _, pcm, seg, seg_d, seg_tts_s = item
+                        _, pcm, seg, seg_d, seg_tts_s, ready_mono = item
+                        consume_mono = self._clock()
                         actual_duration += seg_d
                         total_pcm_bytes += len(pcm)
                         with self._lock:
@@ -3645,6 +3691,16 @@ class LiveEngine:
                             "turn_id": ctx.turn_id, "segment_chars": len(seg), "segment_audio_s": round(seg_d, 3),
                             "tts_s": seg_tts_s,
                         })
+                        seg_info = {
+                            "index": len(pacing["segments"]), "chars": len(seg), "bytes": len(pcm),
+                            "audio_s": round(seg_d, 3),
+                            "ready_s": round(max(0.0, ready_mono - started), 3),
+                            "send_start_s": round(max(0.0, consume_mono - started), 3),
+                            "queue_wait_s": round(max(0.0, consume_mono - ready_mono), 3),
+                            "starve_wait_s": round(max(0.0, consume_mono - starve_start), 3),
+                            "first_packet_s": None, "last_packet_s": None, "packets": 0,
+                        }
+                        pacing["segments"].append(seg_info)
                         if ctx.second:
                             # A synthesized segment is not permission to send it. Check the
                             # turn again and release its subtitle only at this boundary.
@@ -3664,20 +3720,23 @@ class LiveEngine:
                                     status = "interrupted"
                                     break
                                 raise RuntimeError(failure["error"])
-                        if not _send_block(pcm, ctx.second or ctx.first):
+                        if not _send_block(pcm, ctx.second or ctx.first, seg_info):
                             break
             if status == "starting":
                 status = "sent"
             if status == "sent":
+                tail_start = self._clock()
                 for _ in range(max(0, self._pcm_tail_chunks)):
                     if not self._ctx_valid(ctx):
                         status = "interrupted_after_send"
                         break
                     self._sleep(interval)
+                pacing["tail_sleep_s"] = round(max(0.0, self._clock() - tail_start), 3)
         except Exception as e:  # noqa: BLE001
             status = "error"
             error = f"{type(e).__name__}: {e}"
         final_status = status
+        pacing["elapsed_s"] = round(max(0.0, self._clock() - started), 3)
         with self._lock:
             valid_now = self._ctx_valid_locked(ctx)
             if final_status in ("sent", "interrupted_after_send"):
@@ -3703,6 +3762,7 @@ class LiveEngine:
                     "turn_id": ctx.turn_id, "status": final_status, "sent_bytes": sent,
                     "total_bytes": total_pcm_bytes, "ended_mono": playback["ended_mono"],
                     "sent_ms": round(sent / 2 / 24.0, 1), "error": error or None,
+                    "pacing": pacing,
                 }
                 if final_status in ("sent", "interrupted", "interrupted_after_send", "error"):
                     session.playback = None
@@ -3715,6 +3775,7 @@ class LiveEngine:
             "elapsed_s": round(self._clock() - started, 2), "error": error or None,
             "history_written": bool(final_status == "sent" and valid_now),
             "streaming_tts": True,
+            "pacing": pacing,
         })
 
     def _stream_pcm(self, ctx: _TurnContext, pcm: bytes, playback: dict, audio_duration: float) -> None:

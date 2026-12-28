@@ -2,6 +2,7 @@
 import json
 import threading
 import unittest
+from unittest.mock import Mock, patch
 
 from test_live_pipeline_v01 import EngineTestBase, wait_until
 from memory_replay import config, focus, replay, scene
@@ -280,6 +281,112 @@ class SelectionTests(unittest.TestCase):
         self.assertEqual(compose_messages(m, {"kind":"closing"}, {})[2], [])
 
 
+class NamedVoiceRecallTests(unittest.TestCase):
+    CFG = config("圣诞节选礼物")
+
+    def _base(self, mode="rules"):
+        m = ShowMemory("A")
+        fn = Mock(side_effect=lambda texts: [(1.0, 0.0)] * len(texts))
+        if mode in ("vector", "hybrid"):
+            m.enable_vectors(mode, fn)
+        m.finish(1, focus("米粒", "圣诞节你们准备怎么过呀？"), self.CFG, "sent", "我呀，抱着礼物清单过。")
+        m.finish(2, focus("阿柚", "圣诞礼物最重要的是心意还是价格？"), self.CFG, "sent", "心意最重要。")
+        m.finish(4, focus("老周", "我开花店的，今年圣诞花束订单已经排满了。"), self.CFG, "sent",
+                 "谢谢老周捧场！花束订单都排满了。")
+        m.finish(8, focus("老周", "说到学英语，我最近还想报个口语班，但一直没行动。"), self.CFG, "sent",
+                 "谢谢老周捧场！口语班一直没行动。")
+        for i in range(9, 14):
+            m.finish(i, focus("路人甲", f"暖场话题{i}"), self.CFG, "sent", "好。")
+        return m, fn
+
+    @staticmethod
+    def _voice(text):
+        return dict(kind="voice", events=[dict(speaker="主人", text=text, viewer_id="")])
+
+    def _finish_question(self, m):
+        m.finish(14, self._voice("我这个老朱，他是干啥的。"), self.CFG, "sent",
+                 "这个我还真不知道，老周没提过自己是干啥的。")
+
+    def _settle(self, m):
+        if m.vectors:
+            self.assertTrue(wait_until(lambda: m.vectors.worker is None, 2.0, 0.01))
+
+    def test_named_voice_correction_uses_local_self_description_all_modes(self):
+        for mode in ("rules", "vector", "hybrid"):
+            with self.subTest(mode=mode):
+                m, fn = self._base(mode)
+                self._finish_question(m)
+                self.assertNotIn(14, m._documents)
+                q = self._voice("老周，我说的是老周。")
+                self._settle(m)
+                before_calls = fn.call_count
+                recent, refs = m.recall(q, self.CFG)
+                self.assertEqual(len(refs), 1)
+                self.assertEqual(refs[0]["source"], 4)
+                self.assertIn("开花店", refs[0]["viewer_quote"])
+                self.assertEqual(m.last_search["state"], "named")
+                self.assertEqual(m.last_search["reason"], "named_self_description")
+                self.assertEqual(m.last_search["source"], "local_named")
+                self.assertTrue(m.last_search["carried"])
+                self.assertEqual(fn.call_count, before_calls, "named recall must not call vectors")
+                self.assertTrue("这个我还真不知道" in str(recent), "voice turn remains recent context")
+                self.assertNotIn(14, m._documents, "voice turn is not uploaded as a vector document")
+
+    def test_unknown_nickname_skips_and_prompt_allows_only_evidence_based_named_answer(self):
+        m, fn = self._base("hybrid")
+        q = self._voice("我这个老朱，他是干啥的。")
+        self._settle(m)
+        before_calls = fn.call_count
+        messages, _, refs = compose_messages(m, q, self.CFG)
+        self.assertEqual(refs, [])
+        self.assertEqual(m.last_search["state"], "skip")
+        self.assertEqual(m.last_search["reason"], "voice_no_named")
+        self.assertEqual(m.last_search["source"], "local_named")
+        self.assertEqual(fn.call_count, before_calls)
+        self.assertIn("没有依据就直说没找到", messages[0]["content"])
+        self.assertIn("不要凭近音", messages[0]["content"])
+        self.assertIn("主人语音若明确点名", messages[-1]["content"])
+        self.assertNotIn("开花店", "\n".join(x["content"] for x in messages[1:]))
+
+    def test_named_recall_filters_private_withdrawn_correction_recent_and_ambiguous(self):
+        # 隐私
+        m = ShowMemory("A")
+        m.finish(1, focus("老周", "我开花店的，别念我地址"), self.CFG, "sent", "好")
+        for i in range(2, 8):
+            m.finish(i, focus("路人甲", f"暖场{i}"), self.CFG, "sent", "好")
+        refs = m.recall(self._voice("老周是干啥的？"), self.CFG)[1]
+        self.assertFalse(refs)
+        self.assertEqual(m.last_search["reason"], "named_no_evidence")
+        # 更正/撤回：原句失效，更正句本身不作为点名证据
+        m = ShowMemory("A")
+        m.finish(1, focus("老周", "我开花店的"), self.CFG, "sent", "好")
+        for i in range(2, 8):
+            m.finish(i, focus("路人甲", f"暖场{i}"), self.CFG, "sent", "好")
+        m.finish(8, focus("老周", "更正，我不是开花店的"), self.CFG, "sent", "收到")
+        self.assertIn(1, m._invalid)
+        refs = m.recall(self._voice("老周是干啥的？"), self.CFG)[1]
+        self.assertFalse(refs)
+        self.assertEqual(m.last_search["reason"], "named_no_evidence")
+        # 近期重复：在最近六轮里的原话不重复作为历史引文
+        m = ShowMemory("A")
+        for i in range(1, 7):
+            m.finish(i, focus("路人甲", f"暖场{i}"), self.CFG, "sent", "好")
+        m.finish(7, focus("老周", "我开花店的"), self.CFG, "sent", "好")
+        refs = m.recall(self._voice("老周是干啥的？"), self.CFG)[1]
+        self.assertFalse(refs)
+        self.assertEqual(m.last_search["reason"], "named_no_evidence")
+        self.assertIn("开花店", text(m, self._voice("老周是干啥的？")))
+        # 同名不同稳定 ID：不能当作唯一昵称召回
+        m = ShowMemory("A")
+        m.finish(1, focus("老周", "我开花店的", "a"), self.CFG, "sent", "好")
+        m.finish(2, focus("老周", "我补轮胎的", "b"), self.CFG, "sent", "好")
+        for i in range(3, 9):
+            m.finish(i, focus("路人甲", f"暖场{i}"), self.CFG, "sent", "好")
+        refs = m.recall(self._voice("老周是干啥的？"), self.CFG)[1]
+        self.assertFalse(refs)
+        self.assertEqual(m.last_search["reason"], "named_ambiguous")
+
+
 class EngineMemoryTests(EngineTestBase):
     def test_curated_reference_reaches_fake_llm_without_triggering_a_song(self):
         self._curated_reference_reaches_fake_llm_without_triggering_a_song("clues")
@@ -336,3 +443,34 @@ class EngineMemoryTests(EngineTestBase):
                 saved = json.loads(path.read_text())
                 self.assertEqual(saved["show_id"], sid)
                 self.assertEqual(saved["events"][-1]["host"], res["say"])
+
+    def test_named_voice_memory_reaches_prompt_and_logs_source_without_vector_call(self):
+        eng, _, llm, _, root = self.make()
+        with patch("live_pipeline.QwenVectors", return_value=lambda texts: [(1.0, 0.0)] * len(texts)):
+            sid = eng.start(request_id="start", client_id="page",
+                            show_config={"memoryMode": "hybrid", "themeTitle": "圣诞节选礼物"})["session_id"]
+        cfg = config("圣诞节选礼物")
+        m = eng._session.memory
+        for i, speaker, line in [
+                (1, "米粒", "圣诞节你们准备怎么过呀？"), (2, "阿柚", "圣诞礼物最重要的是心意还是价格？"),
+                (4, "老周", "我开花店的，今年圣诞花束订单已经排满了。"),
+                (8, "老周", "说到学英语，我最近还想报个口语班，但一直没行动。")]:
+            m.finish(i, focus(speaker, line), cfg, "sent", "好。")
+        for i in range(9, 14):
+            m.finish(i, focus("路人甲", f"暖场话题{i}"), cfg, "sent", "好。")
+        m.finish(14, dict(kind="voice", events=[{"speaker": "主人", "text": "我这个老朱，他是干啥的。", "viewer_id": ""}]),
+                 cfg, "sent", "这个我还真不知道。")
+        eng._session.turn_seq = 14
+        q = dict(kind="voice", events=[{"speaker": "主人", "text": "老周，我说的是老周。", "viewer_id": ""}])
+        res = eng.turn(q, cfg, session_id=sid, request_id="probe", turn_id="t-voice-named")
+        self.assertTrue(res["ok"], res)
+        self.assertEqual(res["memory_report"]["state"], "named")
+        self.assertEqual(res["memory_report"]["sources"], [4])
+        self.assertEqual(res["memory_report"]["source"], "local_named")
+        self.assertIn("开花店", llm.calls[-1][-1]["content"])
+        self.assertTrue(wait_until(lambda: eng.playback_state()["last"] is not None))
+        log_txt = (root / "rec" / "live_mvp.jsonl").read_text(encoding="utf-8")
+        self.assertIn('"event": "memory_search"', log_txt)
+        self.assertIn('"state": "named"', log_txt)
+        self.assertIn('"source": "local_named"', log_txt)
+        self.assertTrue(eng.stop("done", session_id=sid)["ended"])
