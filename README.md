@@ -230,6 +230,8 @@ python app/console_server.py --port 8778
 - 页面约每 5 秒向本地服务发送心跳，与弹幕和动作无关。本地服务超过 60 秒没收到有效心跳，会尝试挂断。
 - 真实会话暂停满 20 秒也会请求挂断，暂停期间仍可能计费。等待首帧超时和 RTC 退房另有保护。
 - 如需给单场加上限，可用 `VIDU_MAX_SESSION_SECONDS=300 python app/console_server.py --port 8778` 启动。后端默认提前 2 秒请求挂断。未设置或设为 0 时不限制总时长。
+- 本地服务启动时会忽略 `HTTP_PROXY / HTTPS_PROXY / ALL_PROXY` 并设置 `NO_PROXY=*`，避免 DeepSeek、Qwen、Vidu 长连接经过本机代理；需要经由代理访问供应商时可自行调整启动环境。
+- Vidu WebSocket 断开时，除 `ws_recv_error / ws_failure` 外会记录最后收发时间、发送/接收计数、代理状态与 close 信息到 `live_mvp.jsonl`、`events.jsonl` 和场次目录的 `ws_diag.json`；尚未实现自动重连。
 - 密钥保存在本机，页面显示「已保存」只代表配置写入成功。离线预演不调用付费服务。
 
 **离线回归**（模拟供应商，不需要真实 Key）：
@@ -237,7 +239,7 @@ python app/console_server.py --port 8778
 ```bash
 source .venv/bin/activate
 bash app/offline_tests/run_offline.sh
-# 当前通过：138 项 Python 测试 + 42 组 Node 前端测试
+# 当前通过：140 项 Python 测试 + 42 组 Node 前端测试
 ```
 
 如果使用自定义虚拟环境，可指定 `VIDU_OFFLINE_PYTHON=/path/to/.venv/bin/python`。

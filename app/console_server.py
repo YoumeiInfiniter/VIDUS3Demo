@@ -20,7 +20,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 from asr_omni import transcribe_file
-from live_pipeline import ENGINE, HARNESS_VERSION, LiveError
+from live_pipeline import ENGINE, HARNESS_VERSION, LiveError, exclude_proxy_env
 from voice_manager import VOICE_MANAGER, VoiceError, MAX_AUDIO_BYTES
 from gesture_library import public_library
 
@@ -634,6 +634,8 @@ def main(argv=None) -> int:
     parser.add_argument("--port", type=int, default=int(os.environ.get("CONSOLE_PORT", "8778")))
     args = parser.parse_args(argv)
     os.umask(0o077)
+    removed_proxy = exclude_proxy_env()
+    print(f"[net] proxy bypass enabled (NO_PROXY=*){' cleared=' + ','.join(removed_proxy) if removed_proxy else ''}", flush=True)
     srv = create_server("127.0.0.1", args.port)
     print(f"console: http://127.0.0.1:{args.port}/console.html", flush=True)
 

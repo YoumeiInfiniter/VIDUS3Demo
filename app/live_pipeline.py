@@ -17,6 +17,7 @@ import json
 import os
 import queue
 import shutil
+import socket
 import tempfile
 import re
 import threading
@@ -92,6 +93,29 @@ PCM_CHUNK_BYTES = int(os.environ.get("VIDU_PCM_CHUNK_BYTES", "4800") or 4800)
 PCM_CHUNK_INTERVAL_SECONDS = float(os.environ.get("VIDU_PCM_CHUNK_INTERVAL", "0.1") or 0.1)
 PCM_TAIL_CHUNKS = int(os.environ.get("VIDU_PCM_TAIL_CHUNKS", "8") or 8)
 TTS_RETENTION_HOURS = float(os.environ.get("TTS_OUTPUT_RETENTION_HOURS", "24") or 24)
+_PROXY_ENV_KEYS = ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy")
+
+
+def exclude_proxy_env() -> list[str]:
+    """让项目进程直连供应商，避免 Vidu 长连接经过本机代理。"""
+    removed = []
+    for key in _PROXY_ENV_KEYS:
+        if key in os.environ:
+            removed.append(key)
+            os.environ.pop(key, None)
+    os.environ["NO_PROXY"] = "*"
+    os.environ["no_proxy"] = "*"
+    return removed
+
+
+def _network_snapshot() -> dict:
+    no_proxy = os.environ.get("NO_PROXY") or os.environ.get("no_proxy") or ""
+    return {
+        "harness_version": HARNESS_VERSION,
+        "proxy_env_present": [k for k in _PROXY_ENV_KEYS if k in os.environ],
+        "no_proxy": no_proxy,
+        "proxy_bypass": no_proxy == "*",
+    }
 
 AVATAR_MAX_BYTES = int(os.environ.get("AVATAR_MAX_BYTES", str(10 * 1024 * 1024)))
 AVATAR_MAGIC = [
@@ -122,7 +146,8 @@ class LiveError(RuntimeError):
 
 
 def _iso_now() -> str:
-    return time.strftime("%Y-%m-%dT%H:%M:%S")
+    now = time.time()
+    return time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(now)) + f".{int((now % 1) * 1000):03d}"
 
 
 _SCRUB_KEYS = {"client_secret", "token", "secret", "authorization", "api_key", "password"}
@@ -532,6 +557,18 @@ class _Session:
         self.req_futures: dict[str, concurrent.futures.Future] = {}
         self.req_results: dict[str, dict] = {}
         self.ws_events: list[dict] = []
+        self.last_send_mono = None
+        self.last_send_wall_ms = None
+        self.last_send_kind = None
+        self.last_recv_mono = started_mono
+        self.last_recv_wall_ms = int(time.time() * 1000)
+        self.last_recv_type = "conn_init_ack"
+        self.send_json_count = 0
+        self.send_binary_count = 0
+        self.send_binary_bytes = 0
+        self.send_error_count = 0
+        self.recv_count = 0
+        self.ws_failure_diag: dict | None = None
         self.started_mono = started_mono
         self.started_wall = started_wall
 
@@ -701,6 +738,13 @@ class LiveEngine:
                     _atomic_write_json(folder / "memory.json", _scrub_obj(memory))
                 except OSError:
                     rows.append({"event": "memory_archive_failed", "session_id": sid})
+            ws_diag = meta.get("ws_diag")
+            if ws_diag:
+                try:
+                    (folder / "ws_diag.json").write_text(
+                        json.dumps(_scrub_obj(ws_diag), ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+                except OSError:
+                    rows.append({"event": "ws_diag_archive_failed", "session_id": sid})
             show_config = meta.get("show_config") or {}
             session_meta = {
                 "session_id": sid,
@@ -713,6 +757,8 @@ class LiveEngine:
                 "billed_seconds": stop_row.get("billed_seconds"),
                 "credits_cost": stop_row.get("credits_cost"),
                 "close_reason": stop_row.get("close_reason"),
+                "ws_error": (ws_diag or {}).get("exception"),
+                "network": (ws_diag or {}).get("network"),
                 "show_config": show_config,
                 "gesture_profile": meta.get("gesture_profile"),
                 "idle_motion": meta.get("idle_motion"),
@@ -741,6 +787,11 @@ class LiveEngine:
                 f"- 冷场自启：{'开' if show_config.get('idleAutoTopic', True) else '关'} / {show_config.get('idleDelay', 20)}s",
                 f"- 动作档案：{meta.get('gesture_profile') or '—'}；音色：{meta.get('voice') or '—'}；形象：{meta.get('avatar') or '—'}",
                 f"- 回合数：{len(turns)}；事件数：{len(rows)}",
+                *(
+                    [f"- WebSocket 诊断：{ws_diag.get('exception')}；最近发送 {ws_diag.get('last_send_kind') or '—'}，"
+                     f"距发送 {ws_diag.get('since_last_send_s')}s，距收包 {ws_diag.get('since_last_recv_s')}s"]
+                    if ws_diag and ws_diag.get("exception") else []
+                ),
                 "",
                 "## 主要回合",
                 "",
@@ -757,6 +808,56 @@ class LiveEngine:
             (folder / "summary.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
         except Exception:
             pass
+
+    def _ws_diag(self, session: _Session, exc: BaseException | None = None) -> dict:
+        now_mono = self._clock()
+        diag = {
+            "network": _network_snapshot(),
+            "last_send_elapsed_s": (round(session.last_send_mono - session.started_mono, 3)
+                                    if session.last_send_mono is not None else None),
+            "last_send_wall_ms": session.last_send_wall_ms,
+            "last_send_kind": session.last_send_kind,
+            "since_last_send_s": (round(now_mono - session.last_send_mono, 3)
+                                  if session.last_send_mono is not None else None),
+            "last_recv_elapsed_s": (round(session.last_recv_mono - session.started_mono, 3)
+                                    if session.last_recv_mono is not None else None),
+            "last_recv_wall_ms": session.last_recv_wall_ms,
+            "last_recv_type": session.last_recv_type,
+            "since_last_recv_s": (round(now_mono - session.last_recv_mono, 3)
+                                  if session.last_recv_mono is not None else None),
+            "send_json_count": session.send_json_count,
+            "send_binary_count": session.send_binary_count,
+            "send_binary_bytes": session.send_binary_bytes,
+            "send_error_count": session.send_error_count,
+            "recv_count": session.recv_count,
+            "ws_events": list(session.ws_events[-100:]),
+        }
+        if exc is not None:
+            diag["exception_type"] = type(exc).__name__
+            diag["exception"] = f"{type(exc).__name__}: {exc}"
+            errno = getattr(exc, "errno", None)
+            if errno is not None:
+                diag["errno"] = errno
+        ws = session.ws
+        if ws is not None:
+            diag["ws_connected"] = getattr(ws, "connected", None)
+            for attr in ("close_status", "close_reason"):
+                val = getattr(ws, attr, None)
+                if val not in (None, ""):
+                    diag[attr] = val
+            sock = getattr(ws, "sock", None)
+            if sock is not None:
+                try:
+                    peer = sock.getpeername()
+                    if isinstance(peer, (tuple, list)) and peer:
+                        diag["peer"] = f"{peer[0]}:{peer[1]}" if len(peer) > 1 else str(peer[0])
+                except Exception:
+                    pass
+                try:
+                    diag["sock_errno"] = sock.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR)
+                except Exception:
+                    pass
+        return diag
 
     # ---------- 日志/持久化 ----------
     def _log_live(self, row: dict) -> None:
@@ -1413,10 +1514,30 @@ class LiveEngine:
                 seq = session.seq
                 session.seq += 1
             msg = builder(live_id, conn_id, seq)
+            msg_type = msg.get("type") if isinstance(msg, dict) else None
             try:
                 ws.send(json.dumps(msg, ensure_ascii=False))
             except Exception as e:  # noqa: BLE001
-                return False, f"{type(e).__name__}: {e}", False
+                err = f"{type(e).__name__}: {e}"
+                session.send_error_count += 1
+                session.ws_events.append({
+                    "t": round(self._clock() - session.started_mono, 3),
+                    "send_error": err, "kind": f"json:type{msg_type}",
+                })
+                self._log_live({
+                    "event": "ws_send_error", "session_id": session.session_id, "live_id": session.live_id,
+                    "kind": "json", "msg_type": msg_type, "error": err,
+                    "elapsed_s": round(self._clock() - session.started_mono, 3),
+                })
+                return False, err, False
+            session.last_send_mono = self._clock()
+            session.last_send_wall_ms = int(time.time() * 1000)
+            session.last_send_kind = f"json:type{msg_type}"
+            session.send_json_count += 1
+            session.ws_events.append({
+                "t": round(session.last_send_mono - session.started_mono, 3),
+                "send": session.last_send_kind,
+            })
             return True, "", False
         finally:
             try:
@@ -1448,9 +1569,22 @@ class LiveEngine:
                 if session.ws is not ws or ws is None or session.closed:
                     return False
             ws.send_binary(data)
+            session.last_send_mono = self._clock()
+            session.last_send_wall_ms = int(time.time() * 1000)
+            session.last_send_kind = f"pcm:{ctx.turn_id[:8]}"
+            session.send_binary_count += 1
+            session.send_binary_bytes += len(data)
             return True
         except Exception as e:  # noqa: BLE001
-            session.ws_events.append({"t": round(self._clock() - session.started_mono, 2), "send_error": f"{type(e).__name__}: {e}"})
+            err = f"{type(e).__name__}: {e}"
+            elapsed = round(self._clock() - session.started_mono, 3)
+            session.send_error_count += 1
+            session.ws_events.append({"t": elapsed, "send_error": err, "kind": "pcm", "bytes": len(data)})
+            self._log_live({
+                "event": "ws_send_error", "session_id": session.session_id, "live_id": session.live_id,
+                "kind": "pcm", "bytes": len(data), "turn_id": ctx.turn_id, "error": err,
+                "elapsed_s": elapsed,
+            })
             return False
         finally:
             try:
@@ -2070,6 +2204,7 @@ class LiveEngine:
             self._log_live({
                 "event": "session_start", "session_id": session_id, "live_id": live_id,
                 "request_id": request_id, "generation": session.epoch,
+                "version": HARNESS_VERSION, "network": _network_snapshot(),
                 "rtc": {k: rtc.get(k) for k in ("provider", "channel_id", "user_id")},
                 "idle_motion": idle_cfg.get("source"),
                 "gesture_profile": profile_id,
@@ -2117,24 +2252,37 @@ class LiveEngine:
                 if type(e).__name__ == "WebSocketTimeoutException":
                     continue
                 err_text = f"{type(e).__name__}: {e}"
-                session.ws_events.append({"t": round(self._clock() - session.started_mono, 2), "recv_error": err_text})
+                session.ws_events.append({"t": round(self._clock() - session.started_mono, 3), "recv_error": err_text})
                 try:
                     session.ws_last_error = err_text
                 except Exception:
                     pass
-                self._log_live({"event": "ws_recv_error", "session_id": session.session_id, "live_id": session.live_id, "error": err_text})
+                diag = self._ws_diag(session, e)
+                session.ws_failure_diag = diag
+                self._log_live({
+                    "event": "ws_recv_error", "session_id": session.session_id, "live_id": session.live_id,
+                    "error": err_text, "exception_type": type(e).__name__,
+                    "errno": getattr(e, "errno", None), "peer": diag.get("peer"),
+                })
                 self._remote_end(session, "ws_error")
                 break
+            session.last_recv_mono = self._clock()
+            session.last_recv_wall_ms = int(time.time() * 1000)
+            session.recv_count += 1
             if isinstance(raw, bytes):
+                session.last_recv_type = "binary"
                 continue
             try:
                 msg = json.loads(raw)
             except Exception:
+                session.last_recv_type = "invalid_json"
                 continue
             if not isinstance(msg, dict):
+                session.last_recv_type = "non_dict"
                 continue
             et = msg.get("type")
-            session.ws_events.append({"t": round(self._clock() - session.started_mono, 2), "type": et})
+            session.last_recv_type = f"type{et}"
+            session.ws_events.append({"t": round(self._clock() - session.started_mono, 3), "type": et})
             if et in (12, 104):
                 try:
                     summary = json.dumps(msg.get("payload"), ensure_ascii=False)[:1200]
@@ -2194,7 +2342,15 @@ class LiveEngine:
             )
             self._shutdown = sh
             sh.launched = True
-        self._log_live({"event": "remote_hangup" if reason == "remote_hangup" else "ws_failure", "session_id": session.session_id, "live_id": session.live_id, "reason": reason, "error": getattr(session, "ws_last_error", None) if reason == "ws_error" else None})
+        row = {
+            "event": "remote_hangup" if reason == "remote_hangup" else "ws_failure",
+            "session_id": session.session_id, "live_id": session.live_id,
+            "reason": reason,
+            "error": getattr(session, "ws_last_error", None) if reason == "ws_error" else None,
+        }
+        if reason == "ws_error":
+            row["diag"] = getattr(session, "ws_failure_diag", None) or self._ws_diag(session)
+        self._log_live(row)
         t = threading.Thread(target=self._run_shutdown, args=(sh,), name=f"vidu-stop-{session.session_id[:6]}", daemon=True)
         t.start()
 
@@ -2441,6 +2597,15 @@ class LiveEngine:
             sh.result = result
             if session is not None:
                 self._archive_data.setdefault(session.session_id, {})["memory"] = session.memory.export(close=True)
+                diag = dict(session.ws_failure_diag or self._ws_diag(session))
+                diag["phase"] = sh.reason
+                diag["ws_events"] = list(session.ws_events[-100:])
+                self._archive_data.setdefault(session.session_id, {})["ws_diag"] = diag
+                self._log_live({
+                    "event": "ws_diag", "session_id": session.session_id, "live_id": session.live_id,
+                    **{k: v for k, v in diag.items() if k != "ws_events"},
+                    "ws_events": diag["ws_events"],
+                })
             self._last_error = _scrub_text(result.get("error") or "") if result.get("error") else self._last_error
             self._log_live({
                 "event": "session_stop", "session_id": sh.session_id, "live_id": sh.live_id,

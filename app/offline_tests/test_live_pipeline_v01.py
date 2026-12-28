@@ -10,6 +10,7 @@ import tempfile
 import threading
 import time
 import unittest
+import websocket
 from unittest.mock import patch
 from pathlib import Path
 
@@ -19,7 +20,7 @@ from fake_providers import FakeLLM, FakeTTS, FakeVidu, ensure_isolated_env, fast
 ensure_isolated_env()
 install_network_guard()
 
-from live_pipeline import HARNESS_VERSION, LiveEngine, LiveError  # noqa: E402
+from live_pipeline import HARNESS_VERSION, LiveEngine, LiveError, exclude_proxy_env  # noqa: E402
 
 FAST_SLEEP = fast_sleep()
 
@@ -102,6 +103,21 @@ class EngineTestBase(unittest.TestCase):
 
 
 class A1Tests(EngineTestBase):
+    def test_exclude_proxy_env_bypasses_ambient_proxy_for_websocket(self):
+        from websocket._url import get_proxy_info
+        with patch.dict(os.environ, {
+            "HTTP_PROXY": "http://127.0.0.1:7897", "HTTPS_PROXY": "http://127.0.0.1:7897",
+            "ALL_PROXY": "socks5://127.0.0.1:7897", "http_proxy": "http://127.0.0.1:7897",
+            "https_proxy": "http://127.0.0.1:7897", "all_proxy": "socks5://127.0.0.1:7897",
+            "NO_PROXY": "", "no_proxy": "",
+        }, clear=False):
+            self.assertEqual(get_proxy_info("api.vidu.cn", is_secure=True)[0], "127.0.0.1")
+            removed = exclude_proxy_env()
+            self.assertTrue({"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"} <= set(removed))
+            self.assertEqual(os.environ.get("NO_PROXY"), "*")
+            self.assertEqual(os.environ.get("no_proxy"), "*")
+            self.assertEqual(get_proxy_info("api.vidu.cn", is_secure=True), (None, 0, None))
+
     def test_A1_restart_query_failures_block_start_verify_original_id_then_ended_allows_one_create(self):
         failures = ("http500", "empty", "missing_status", "timeout")
         for failure in failures:
@@ -922,6 +938,39 @@ class B2BackendTests(EngineTestBase):
         self.assertFalse(eng.snapshot()["verify_required"])
         self.assertTrue(any(f["frame"].get("type") == 5 and f["live_id"] == lid for f in vidu.frames))
         self.assertTrue(wait_until(lambda: not thread_names(), 0.5, 0.01))
+
+    def test_ws_error_persists_diagnostics_and_proxy_bypass(self):
+        root = self.new_root()
+        with patch.dict(os.environ, {"HTTPS_PROXY": "http://127.0.0.1:7897"}, clear=False):
+            exclude_proxy_env()
+            eng, vidu, _, _, _ = self.make(root)
+            started = eng.start(request_id="req-wsdiag", client_id="page")
+            sid = started["session_id"]
+            lid = started["live_id"]
+            r = eng.interrupt(session_id=sid, turn_id="diag-turn", reason="diag")
+            self.assertTrue(r["type7_sent"])
+            ws = vidu.active_ws(lid)
+            ws.force_recv_error(websocket.WebSocketConnectionClosedException("Connection to remote host was lost."))
+            self.assertTrue(wait_until(lambda: eng.snapshot()["state"] == "ended", 1.5, 0.01))
+        rows = [json.loads(line) for line in (root / "rec" / "live_mvp.jsonl").read_text(encoding="utf-8").splitlines()]
+        failure = next(row for row in rows if row.get("event") == "ws_failure")
+        diag = failure["diag"]
+        self.assertTrue(diag["network"]["proxy_bypass"])
+        self.assertEqual(diag["last_send_kind"], "json:type7")
+        self.assertEqual(diag["send_json_count"], 1)
+        self.assertEqual(diag["last_recv_type"], "conn_init_ack")
+        self.assertEqual(diag["exception_type"], "WebSocketConnectionClosedException")
+        self.assertTrue(any(e.get("send") == "json:type7" for e in diag["ws_events"]))
+        self.assertIsInstance(failure["diag"]["last_send_wall_ms"], int)
+        ws_rows = [row for row in rows if row.get("event") == "ws_diag"]
+        self.assertTrue(ws_rows and ws_rows[-1]["phase"] == "ws_error")
+        folders = list((root / "rec" / "场次").glob(f"*-{sid}"))
+        self.assertEqual(len(folders), 1)
+        archived = json.loads((folders[0] / "ws_diag.json").read_text(encoding="utf-8"))
+        self.assertEqual(archived["exception_type"], "WebSocketConnectionClosedException")
+        archived_meta = json.loads((folders[0] / "session.json").read_text(encoding="utf-8"))
+        self.assertIn("WebSocketConnectionClosedException", archived_meta["ws_error"])
+        self.assertTrue(archived_meta["network"]["proxy_bypass"])
 
     def test_normal_turn_send_receive_stop_and_history(self):
         root = self.new_root()
@@ -1783,6 +1832,8 @@ class B2BackendTests(EngineTestBase):
         self.assertFalse(r3["ok"])
         self.assertFalse(r3["type7_sent"])
         self.assertTrue(r3["local_revoked"])
+        log_txt = (root / "rec" / "live_mvp.jsonl").read_text(encoding="utf-8")
+        self.assertIn("ws_send_error", log_txt)
         ws.send_error = None
         # 旧 session 的打断无效
         stale = eng.interrupt(session_id="stale-session", turn_id="voice-3")
