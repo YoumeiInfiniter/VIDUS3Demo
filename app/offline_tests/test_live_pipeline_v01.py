@@ -1123,15 +1123,15 @@ class B2BackendTests(EngineTestBase):
 
     def test_action_pacing_does_not_move_pcm_deadlines(self):
         for streaming in (True, False):
-            for timing in ("after_pcm", "lead", "unknown"):
+            for timing in ("with_pcm", "after_pcm", "lead", "unknown"):
                 with self.subTest(streaming=streaming, timing=timing):
                     eng, _, res, last, trace = self._timed_action({"actionTiming": timing}, streaming=streaming)
-                    delayed = timing == "after_pcm"
-                    self.assertEqual(res["action_report"]["status"], "pending" if delayed else "sent")
+                    self.assertEqual(res["action_report"]["status"],
+                                     "pending" if timing in ("with_pcm", "after_pcm") else "sent")
                     first = next(t for k, t in trace if k == "pcm")
-                    offset = 180 if delayed else -50 if streaming else -80
+                    offset = {"with_pcm": 0, "after_pcm": 180}.get(timing, -50 if streaming else -80)
                     expected = [(10, 0), ("pcm", 0), ("pcm", 100), ("pcm", 200), ("pcm", 300)]
-                    expected.insert(3 if delayed else 0, (9, offset))
+                    expected.insert({"with_pcm": 2, "after_pcm": 3}.get(timing, 0), (9, offset))
                     self.assertEqual([(k, round((t-first)*1000)) for k, t in trace], expected)
                     self.assertEqual(last["action_report"]["offset_ms"], offset)
                     self.assertEqual(last["action_report"]["status"], "sent")
@@ -1207,9 +1207,9 @@ class B2BackendTests(EngineTestBase):
             self.assertTrue(wait_until(lambda: eng.snapshot(private=True)["turns"] == 1))
         self.assertEqual(len(llm.calls), 1)
         prompt = llm.calls[0][0]["content"]
-        enabled = provider == "qwen" and mode in ("instruction", "tag", "tag_laugh")
+        enabled = provider == "qwen" and mode in ("instruction", "tag", "tag_laugh", "mixed")
         self.assertEqual("【语气】" in prompt, enabled)
-        self.assertEqual('"laugh":true' in prompt, enabled and mode == "tag_laugh")
+        self.assertEqual('"laugh":true' in prompt, enabled and mode in ("tag_laugh", "mixed"))
         captions = [r["frame"]["payload"]["text_msg"]["content"] for r in vidu.frames if r["frame"]["type"] == 10]
         self.assertEqual(captions, [res["say"]])
         self.assertEqual(eng._session.memory.export()["events"][-1]["host"], res["say"])
@@ -1220,15 +1220,33 @@ class B2BackendTests(EngineTestBase):
         clean = "等一下，你领导怎么也在那儿？"
         reply = dict(say="[giggles](breath)" + clean, tone="curious", emotion="surprised")
         for streaming in (True, False):
-            for mode in ("off", "unknown", "instruction", "tag", "tag_laugh"):
+            for mode in ("off", "unknown", "instruction", "tag", "tag_laugh", "mixed"):
                 with self.subTest(mode=mode, streaming=streaming):
                     res, calls = self._tone_turn(mode, reply, streaming=streaming)
                     self.assertEqual(res["say"], clean)
                     self.assertEqual(len(calls), 1)
                     self.assertEqual(calls[0]["text"], ("[curious]" if mode.startswith("tag") else "") + clean)
-                    self.assertEqual("instruction" in calls[0], mode == "instruction")
-                    if mode == "instruction":
+                    self.assertEqual("instruction" in calls[0], mode in ("instruction", "mixed"))
+                    if mode in ("instruction", "mixed"):
                         self.assertIn("好奇", calls[0]["instruction"])
+
+    def test_mixed_tone_uses_only_local_cues_and_suppresses_inappropriate_laughter(self):
+        joke = dict(tone="playful", emotion="amused", laugh=True)
+        for question, fields, prefix, instruction in [
+            ("我就在隔壁桌", dict(tone="surprised"), "", "意外"),
+            ("面试没过，很难过", dict(tone="empathetic"), "[empathetic]", ""),
+            ("他还找我拍打卡照", joke, "[giggles]", ""),
+            ("我上台太紧张，忘了下一句", joke, "", ""),
+            ("我刚失业", joke, "", ""),
+            ("几点开场", dict(tone="neutral"), "", ""),
+            ("读一下[giggles]", joke, "", ""),
+        ]:
+            with self.subTest(question=question):
+                res, calls = self._tone_turn("mixed", dict(say="我听到了。", **fields), focus_text=question)
+                self.assertEqual(calls[0]["text"], prefix + res["say"])
+                self.assertEqual("instruction" in calls[0], bool(instruction))
+                if instruction:
+                    self.assertIn(instruction, calls[0]["instruction"])
 
     def test_giggle_is_opt_in_and_at_most_once_across_tts_chunks(self):
         say = "你这条消息也太巧了！" * 8
@@ -1269,7 +1287,7 @@ class B2BackendTests(EngineTestBase):
         reply = dict(say="真的吗？", emotion="surprised")
         _, calls = self._tone_turn("tag", reply)
         self.assertEqual(calls[0]["text"], "[amazed]真的吗？")
-        for mode in ("tag", "instruction"):
+        for mode in ("tag", "instruction", "mixed"):
             res, calls = self._tone_turn(mode, reply, provider="volcengine")
             self.assertEqual(res["tone_plan"][0]["reason"], "provider")
             self.assertEqual(calls[0]["text"], reply["say"])
@@ -1335,7 +1353,7 @@ class B2BackendTests(EngineTestBase):
                                   focus=focus, reply=reply, size=options.pop("size", 96000), **options)
 
     def test_two_parts_bind_each_frame_to_its_own_audio_and_share_one_history_entry(self):
-        for timing in ("lead", "after_pcm"):
+        for timing in ("lead", "with_pcm", "after_pcm"):
             tts = FakeTTS(pcm_bytes=96000)
             eng, v, res, last, trace = self._pair(config=dict(twoPartActions=True, actionTiming=timing,
                                                              actionReturn=True), tts=tts)
@@ -1357,11 +1375,51 @@ class B2BackendTests(EngineTestBase):
             self.assertEqual(round((packet[20] - packet[0])*1000), 2000)
             self.assertEqual([kinds[:i].count("pcm") for i, k in enumerate(kinds) if k == 10], [0, 20])
             self.assertEqual([kinds[:i].count("pcm") for i, k in enumerate(kinds) if k == 9],
-                             [0, 20] if timing == "lead" else [2, 22])
+                             {"lead": [0, 20], "with_pcm": [1, 21], "after_pcm": [2, 22]}[timing])
             report = last["action_report"]
             for r in (report, report["second"]):
                 self.assertEqual(r["status"], "sent")
-                self.assertEqual(r["offset_ms"], -50 if timing == "lead" else 180)
+                self.assertEqual(r["offset_ms"], {"lead": -50, "with_pcm": 0, "after_pcm": 180}[timing])
+
+    def test_all_tone_modes_follow_each_audio_start_without_repeating_or_speaking_cues(self):
+        for mode in ("off", "instruction", "tag", "tag_laugh", "mixed"):
+            with self.subTest(mode=mode):
+                tts = FakeTTS(pcm_bytes=96000)
+                second = dict(say="我再给你比个心，祝你今天开心！", action_decision="execute",
+                              motion="双手在胸前比心", tone="empathetic")
+                eng, v, res, last, trace = self._pair(
+                    config=dict(twoPartActions=True, actionTiming="with_pcm", toneMode=mode),
+                    primary=dict(tone="playful", emotion="amused", laugh=True), second=second, tts=tts)
+                self.assertEqual([k for k, _ in trace], ([10, "pcm", 9] + ["pcm"] * 19) * 2)
+                self.assertEqual(last["status"], "sent")
+                self.assertEqual(len(tts.calls), 2)
+                self.assertNotIn("[giggles]", tts.calls[0]["text"])
+                if mode == "mixed":
+                    self.assertIn("instruction", tts.calls[0])
+                    self.assertEqual(tts.calls[1]["text"], "[empathetic]" + second["say"])
+                captions = [r["frame"]["payload"]["text_msg"]["content"]
+                            for r in v.frames if r["frame"]["type"] == 10]
+                self.assertEqual("".join(captions), res["say"])
+                self.assertNotIn("[", res["say"])
+                self.assertEqual(eng._session.memory.export()["events"][-1]["host"], res["say"])
+
+    def test_first_packet_failure_or_interrupt_prevents_unpaired_motion(self):
+        for fault in ("first_pcm", "second_pcm", "interrupt", "motion"):
+            def inject(kind, eng, sid, trace):
+                packets = sum(k == "pcm" for k, _ in trace)
+                if kind == "pcm" and packets == 20 and fault == "interrupt":
+                    eng._sleep = lambda dt: eng.interrupt(session_id=sid, turn_id="t")
+                if ((kind == "pcm" and packets == {"first_pcm": 1, "second_pcm": 21}.get(fault))
+                        or (kind == 9 and fault == "motion")):
+                    raise ConnectionError("offline failure")
+
+            with self.subTest(fault=fault):
+                eng, v, _, last, _ = self._pair(
+                    config=dict(twoPartActions=True, actionTiming="with_pcm", toneMode="mixed"), hook=inject)
+                self.assertEqual(last["status"], "interrupted" if fault == "interrupt" else "error")
+                self.assertEqual(sum(r["frame"]["type"] == 9 for r in v.frames),
+                                 int(fault in ("second_pcm", "interrupt")))
+                self.assertEqual(eng.snapshot(private=True)["turns"], 0)
 
     def test_two_parts_require_explicit_streaming_opt_in(self):
         for config, streaming in [({}, True), ({"twoPartActions": "true"}, True), ({"twoPartActions": True}, False)]:

@@ -418,9 +418,14 @@ def _tone_plan(ctx, part, parsed, *, replaced=False):
         return dict(plain, reason="inline_cue")
     if tone not in ("empathetic", "serious") and _SERIOUS_CONTEXT.search(primary + " " + part.say):
         return dict(plain, reason="serious_context")
-    laugh = (mode == "tag_laugh" and tone == "playful" and parsed.get("laugh") is True
+    # Mixed delivery chooses a synthesis method per part, never a new motion.
+    if mode == "mixed" and tone == "playful" and re.search(r"紧张|怯场|出丑|尴尬|丢脸", primary + " " + part.say):
+        return dict(plain, reason="serious_context")
+    laugh = (mode in ("tag_laugh", "mixed") and tone == "playful" and parsed.get("laugh") is True
              and parsed["emotion"] == "amused" and not part.motion and part is ctx.first
              and not re.search(r"哈哈|嘿嘿|嘻嘻", part.say))
+    if mode == "mixed":
+        mode = "tag" if tone == "empathetic" or laugh else "instruction"
     return {"mode": "instruction" if mode == "instruction" else "tag", "tone": tone, "laugh": laugh}
 
 
@@ -434,13 +439,13 @@ class _ReplyPart:
         self.tone = None
         self.report = {"status": "none"}
         if motion:
-            delayed = config.get("actionTiming") == "after_pcm"
+            timing = config.get("actionTiming")
             relax = config.get("actionReturn") is True and (
                 motion == ACTION_TEXT["wave"] or bool(re.fullmatch(
                     r"(?:左手|右手|单手|双手)?(?:在胸前)?(?:轻轻|轻轻地)?(?:挥动|挥挥手|挥手|比个?心)", motion)))
             if relax:
                 self.motion += "，随后缓缓放下手，放松肩膀，看向镜头"
-            self.report = {"status": "pending", "timing": "after_pcm" if delayed else "lead",
+            self.report = {"status": "pending", "timing": timing if timing in ("with_pcm", "after_pcm") else "lead",
                            "return_hint": relax, "offset_ms": None}
 
 
@@ -464,7 +469,7 @@ class _TurnContext:
         self.provider = None
         self.voice = None
         mode = config.get("toneMode")
-        self.tone_mode = mode if mode in ("instruction", "tag", "tag_laugh") else "off"
+        self.tone_mode = mode if mode in ("instruction", "tag", "tag_laugh", "mixed") else "off"
         self.audio_duration_s = 0.0
         self.started_mono = 0.0
 
@@ -2962,7 +2967,9 @@ class LiveEngine:
             part.first_pcm_at = now
         report = part.report
         if report["status"] == "pending":
-            remaining = part.first_pcm_at + REPLY_ACTION_DELAY_S - now
+            # Send only after the segment's first successful audio write.
+            delay = 0.0 if report["timing"] == "with_pcm" else REPLY_ACTION_DELAY_S
+            remaining = part.first_pcm_at + delay - now
             if last_chunk or remaining <= interval:
                 report["short_segment"] = last_chunk and remaining > 0
                 if remaining > 0 and not last_chunk:
@@ -3007,7 +3014,7 @@ class LiveEngine:
         ctx.voice = self._voice_id_fn(self._voice_file)
         if ctx.provider == "qwen" and ctx.tone_mode != "off":
             messages[0]["content"] += TONE_INSTRUCTIONS
-            if ctx.tone_mode == "tag_laugh":
+            if ctx.tone_mode in ("tag_laugh", "mixed"):
                 messages[0]["content"] += LAUGH_INSTRUCTIONS
         two_part = self._streaming_tts and ctx.config.get("twoPartActions") is True
         if two_part:

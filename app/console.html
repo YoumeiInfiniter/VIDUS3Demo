@@ -476,10 +476,11 @@
           <label class="f" for="cfgActionTiming">回应动作时机（下一轮生效）</label>
           <select id="cfgActionTiming">
             <option value="lead">先发动作，再发语音（默认）</option>
+            <option value="with_pcm">跟随语音首包 · 紧接着发动作</option>
             <option value="after_pcm">语音首包后约 180 毫秒（实验）</option>
           </select>
           <label class="lockbar"><input type="checkbox" id="cfgActionReturn"> 挥手、比心后提示自然放下手（实验）</label>
-          <div class="hint">只调整本轮选中的回应动作。首段过短时提前到末包发送。收势写进同一条动作指令，效果以实际画面为准。</div>
+          <div class="hint">与音色页共用时机设置。每段只发本段选中的动作。延后模式遇到短句时提前到末包发送。收势写入同一条动作指令。</div>
           <label class="lockbar"><input type="checkbox" id="cfgTwoPartActions"> 允许一轮分两段做动作（实验）</label>
           <div class="hint">仅在同一条主问题明确要求两个不同动作时尝试，支持挥手、点头、比心。首段至少 15 字且语音达到 1.8 秒，第二段至少 5 字。可能增加一次语音合成。</div>
           <div class="msg" id="gestureLibraryMsg"></div>
@@ -505,15 +506,19 @@
             <div class="hint" id="voiceCurrentMeta"></div>
           </div>
           <div id="qwenToneBox">
-            <label class="f" for="cfgToneMode">Qwen 语气规划（实验，下一轮生效）</label>
+            <label class="f" for="cfgToneMode">Qwen 语气模式（下一轮生效）</label>
             <select id="cfgToneMode">
               <option value="off">原声 · 不加控制（默认）</option>
+              <option value="mixed">混合 · 按场景搭配指令和标签</option>
               <option value="instruction">仅语气指令 · 用文字描述说法</option>
               <option value="tag">仅语气标签 · 不加笑声</option>
               <option value="tag_laugh">语气标签 · 允许一次轻笑</option>
             </select>
-            <div class="hint">语气只用于合成，音色和语速不变。仅在模型明确选择轻松调侃且首段没有回应动作时允许轻笑。普通接话可保持原声。</div>
+            <div class="hint" id="toneModeHint" aria-live="polite"></div>
           </div>
+          <label class="f" for="voiceActionTiming">回应动作时机（与动作库共用）</label>
+          <select id="voiceActionTiming"></select>
+          <div class="hint">所有语气均可搭配「跟随语音首包」。每段首包发送成功就发已选动作，实际画面可能有延迟。请在页底点「保存配置」。</div>
           <label class="f">使用已有音色</label>
           <select id="voiceExistingSelect"><option value="">（点击“刷新音色信息”加载）</option></select>
           <label class="f">或输入 voice_id</label>
@@ -862,7 +867,23 @@ function loadStored() {
   loadQueue([], '未载入（请到预设弹幕列表导入后载入）');
 }
 function validToneMode(value) {
-  return ['instruction','tag','tag_laugh'].includes(value) ? value : 'off';
+  return ['instruction','tag','tag_laugh','mixed'].includes(value) ? value : 'off';
+}
+function updateToneHint() {
+  const hints = {
+    off:'保留原有音色和语速，不添加语气控制。',
+    mixed:'追问、惊讶用指令，安慰用共情标签。轻松调侃时可在无动作的首段轻笑一次。普通接话可保持原声。',
+    instruction:'用文字指导语调和停顿，例如追问时句尾轻轻上扬。不会插入笑声标签。',
+    tag:'在合成时添加好奇、惊讶、共情等语气标签。字幕和对话记忆只保留台词。',
+    tag_laugh:'使用语气标签。模型明确选择轻松调侃且首段没有动作时，可加一次轻笑。'
+  };
+  el('toneModeHint').textContent = hints[validToneMode(el('cfgToneMode').value)];
+}
+function validActionTiming(value) {
+  return ['with_pcm','after_pcm'].includes(value) ? value : 'lead';
+}
+function setActionTiming(value) {
+  el('cfgActionTiming').value = el('voiceActionTiming').value = validActionTiming(value);
 }
 function fillEditors() {
   el('scenarioEditor').value = JSON.stringify(scenarioPlain(), null, 2);
@@ -880,8 +901,9 @@ function fillEditors() {
   if (el('cfgIdleDelay')) el('cfgIdleDelay').value = state.config.idleDelay ?? 20;
   if (el('cfgIdleMicroInterval')) el('cfgIdleMicroInterval').value = state.config.idleMicroInterval ?? 4;
   if (el('cfgIdleTopics')) el('cfgIdleTopics').value = state.config.idleTopics || '';
-  el('cfgActionTiming').value = state.config.actionTiming === 'after_pcm' ? 'after_pcm' : 'lead';
+  setActionTiming(state.config.actionTiming);
   el('cfgToneMode').value = validToneMode(state.config.toneMode);
+  updateToneHint();
   el('cfgTwoPartActions').checked = state.config.twoPartActions === true;
   el('cfgActionReturn').checked = state.config.actionReturn === true;
   if (el('cfgGestureProfile')) el('cfgGestureProfile').value = state.config.gestureProfile || 'closeup_emotional_female';
@@ -914,7 +936,7 @@ function readConfigFromUI() {
   c.idleDelay = Math.max(5, Math.min(300, Number(el('cfgIdleDelay') && el('cfgIdleDelay').value) || 20));
   c.idleMicroInterval = Math.max(1, Math.min(60, Number(el('cfgIdleMicroInterval') && el('cfgIdleMicroInterval').value) || 4));
   c.idleTopics = el('cfgIdleTopics') ? el('cfgIdleTopics').value.trim() : '';
-  c.actionTiming = el('cfgActionTiming').value === 'after_pcm' ? 'after_pcm' : 'lead';
+  c.actionTiming = validActionTiming(el('cfgActionTiming').value);
   c.toneMode = validToneMode(el('cfgToneMode').value);
   c.twoPartActions = el('cfgTwoPartActions').checked === true;
   c.actionReturn = el('cfgActionReturn').checked === true;
@@ -3789,6 +3811,11 @@ function init() {
     return;
   }
   if (location.origin) el('stopCommand').textContent = 'curl -s -X POST ' + location.origin + '/api/vidu/stop';
+  el('voiceActionTiming').innerHTML = el('cfgActionTiming').innerHTML;
+  for (const id of ['cfgActionTiming','voiceActionTiming']) {
+    el(id).onchange = () => setActionTiming(el(id).value);
+  }
+  el('cfgToneMode').onchange = updateToneHint;
   loadStored(); fillEditors();
   state.asrEnabled = false;
   if (el('asrEnabled')) el('asrEnabled').checked = false;

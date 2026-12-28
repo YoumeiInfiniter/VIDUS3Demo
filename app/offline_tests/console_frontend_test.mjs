@@ -1733,6 +1733,39 @@ test('voice admin panel loads current voice, switches id and uploads clone', asy
   assert(p.errors.length === 0, 'no JS errors: ' + p.errors.join('\n'));
 });
 
+test('voice and gesture panels share timing without overwriting the chosen Qwen mode', async () => {
+  const backend = makeRealBackend();
+  const p = makePage({fetch:backend.fetch});
+  await enterRealMode(p);
+  const voice = p.getEl('voiceActionTiming'), gesture = p.getEl('cfgActionTiming');
+  const tone = p.getEl('cfgToneMode');
+  eq(voice.value, 'lead');
+  gesture.value = 'after_pcm';
+  gesture.onchange();
+  eq(voice.value, 'after_pcm');
+  voice.value = 'with_pcm';
+  voice.onchange();
+  eq(gesture.value, 'with_pcm');
+  for (const mode of ['instruction','tag','tag_laugh','off','mixed']) {
+    tone.value = mode;
+    tone.onchange();
+    p.click('btnSaveConfig');
+    p.call('fillEditors');
+    eq(tone.value, mode);
+    eq(voice.value, 'with_pcm');
+    eq(p.call('readConfigFromUI').actionTiming, 'with_pcm');
+  }
+  assert(p.getEl('toneModeHint').textContent.includes('共情'));
+  p.state().events = [{id:1,t:0,speaker:'青',text:'挥挥手',kind:'normal',status:'pending'}];
+  await p.call('generateRealReply',p.call('selectFocus'));
+  const cfg = backend.state.turnCalls.at(-1).config;
+  eq(cfg.toneMode,'mixed');
+  eq(cfg.actionTiming,'with_pcm');
+  p.click('btnResetConfig');
+  eq(voice.value,'lead');
+  eq(tone.value,'off');
+});
+
 test('Qwen tone planning stays independent of voice selection and public reply', async () => {
   const backend = makeRealBackend({turn: body => ({ok:true, status:200, json: async () => ({
     ok:true, session_id:body.session_id, turn_id:body.turn_id, request_id:body.request_id,
