@@ -84,6 +84,39 @@ class SelectionTests(unittest.TestCase):
         self.assertIn(quote, line)
         self.assertLessEqual(len(quote), 64)
 
+    def test_viewer_changing_topic_or_voting_can_get_zero_quotes(self):
+        m = ShowMemory("A")
+        m.finish(1, focus("可可", "我家小猫叫柠檬"), {}, "sent", "欢迎柠檬")
+        feed(m, 2, 8)
+        for question in ("画面太暗，手机亮度怎么调？", "11111"):
+            self.assertFalse(m.recall(focus("可可", question), {})[1])
+        self.assertIn("柠檬", text(m, focus("可可", "我家小猫叫什么来着？")))
+
+    def test_new_speaker_can_follow_a_unique_phrase_in_this_show_topic(self):
+        m = ShowMemory("A")
+        cfg = config("职场吐槽")
+        m.finish(1, focus("小夏", "领导要去上海见大客户"), cfg, "sent", "游乐园也有业务")
+        for i in range(2, 10):
+            m.finish(i, focus("其他人", "摸鱼故事"), cfg, "sent", "继续讲")
+        ask = focus("路人", "所以大客户是谁？")
+        _, refs = m.recall(ask, cfg)
+        self.assertEqual([(r["speaker"], r["source"]) for r in refs], [("小夏", 1)])
+        self.assertFalse(m.recall(ask, config("深夜食堂"))[1])
+        for q in ("所以游乐园在哪？", "那我有大客户吗？", "大客户"):
+            self.assertFalse(m.recall(focus("路人", q), cfg)[1])
+
+    def test_relay_skips_ambiguous_private_and_incomplete_sources(self):
+        cfg = config("演出")
+        ask = focus("路人", "所以红枫谷在哪？")
+        for entries in ((("红枫谷开演", "interrupted"),), (("红枫谷是我的地址，别念", "sent"),),
+                        (("红枫谷在北边", "sent"), ("红枫谷在南边", "sent"))):
+            m = ShowMemory("A")
+            for i, (line, status) in enumerate(entries, 1):
+                m.finish(i, focus("观众" + str(i), line), cfg, status, "听到了")
+            for i in range(3, 11):
+                m.finish(i, focus("其他人", "等开场"), cfg, "sent", "快了")
+            self.assertFalse(m.recall(ask, cfg)[1])
+
     def test_curated_view_limits_and_transient_prompt(self):
         self._curated_view_limits_and_transient_prompt("clues")
 
