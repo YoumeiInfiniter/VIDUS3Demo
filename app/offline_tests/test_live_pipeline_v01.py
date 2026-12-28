@@ -1085,6 +1085,115 @@ class B2BackendTests(EngineTestBase):
         self.assertIn('"event": "playback_end"', log_txt)
         eng.stop("done", session_id=sid)
 
+    def _timed_action(self, config, *, streaming=True, size=19200, hook=None, reply=None):
+        reply = reply or dict(say="好，我挥挥手！", action_decision="execute", action="wave")
+        eng, vidu, _, tts, _ = self.make(llm=FakeLLM(reply=reply), tts=FakeTTS(pcm_bytes=size),
+                                        streaming_tts=streaming, thinking_action=False,
+                                        pcm_chunk_interval=0.1, pcm_chunk_bytes=4800, pcm_tail_chunks=0)
+        sid = eng.start(request_id="s", client_id="page")["session_id"]
+        now = eng._clock()
+        returned = threading.Event()
+        trace = []
+
+        def sleep(dt):
+            nonlocal now
+            now += dt
+
+        def record(kind):
+            if kind == "pcm" and not returned.wait(1):
+                raise TimeoutError("turn response missing")
+            trace.append((kind, now))
+            if hook:
+                hook(kind, eng, sid, trace)
+
+        eng._clock = lambda: now
+        eng._sleep = sleep
+        vidu.on_ws_send_json = lambda ws, msg: record(msg["type"])
+        vidu.on_ws_send_binary = lambda ws, data: record("pcm")
+        res = eng.turn(dict(kind="normal", events=[dict(speaker="甲", text="打个招呼")]),
+                       config, session_id=sid, request_id="req", turn_id="t")
+        returned.set()
+        self.assertTrue(res["ok"], res)
+        self.assertTrue(wait_until(lambda: eng.playback_state()["last"]))
+        last = eng.playback_state()["last"]
+        eng._clock, eng._sleep = time.monotonic, FAST_SLEEP
+        return eng, vidu, res, last, trace
+
+    def test_action_pacing_does_not_move_pcm_deadlines(self):
+        for streaming in (True, False):
+            for timing in ("after_pcm", "lead", "unknown"):
+                with self.subTest(streaming=streaming, timing=timing):
+                    eng, _, res, last, trace = self._timed_action({"actionTiming": timing}, streaming=streaming)
+                    delayed = timing == "after_pcm"
+                    self.assertEqual(res["action_report"]["status"], "pending" if delayed else "sent")
+                    first = next(t for k, t in trace if k == "pcm")
+                    offset = 180 if delayed else -50 if streaming else -80
+                    expected = [(10, 0), ("pcm", 0), ("pcm", 100), ("pcm", 200), ("pcm", 300)]
+                    expected.insert(3 if delayed else 0, (9, offset))
+                    self.assertEqual([(k, round((t-first)*1000)) for k, t in trace], expected)
+                    self.assertEqual(last["action_report"]["offset_ms"], offset)
+                    self.assertEqual(last["action_report"]["status"], "sent")
+                    self.assertEqual(last["sent_bytes"], 19200)
+                    self.assertTrue(eng.stop("done", session_id=res["session_id"])["ended"])
+
+    def test_short_first_segment_never_schedules_a_late_second_action(self):
+        for size, expected in ((4800, 0), (9600, 100)):
+            reply = dict(say="好，我挥挥手！" + "接下来聊聊天。" * 9, action_decision="execute", action="wave")
+            _, _, res, last, trace = self._timed_action({"actionTiming": "after_pcm"}, size=size, reply=reply)
+            self.assertGreater(res["segments"], 1)
+            self.assertTrue(last["action_report"]["short_segment"])
+            self.assertEqual(last["action_report"]["offset_ms"], expected)
+            self.assertEqual([k for k, _ in trace].count(9), 1)
+            self.assertEqual(last["sent_bytes"], size * res["segments"])
+
+    def test_return_hint_only_for_a_selected_hand_gesture(self):
+        for fields, expected in [({"action": "wave"}, True), ({"motion": "双手在胸前比心"}, True),
+                                 ({"action": "nod"}, False), ({"motion": "右手挥动手帕"}, False),
+                                 ({"action_decision": "cancel"}, False)]:
+            reply = {"say": "你好呀！", "action_decision": "execute", **fields}
+            _, v, res, last, _ = self._timed_action({"actionReturn": True}, reply=reply)
+            frames = [r["frame"] for r in v.frames if r["frame"]["type"] in (9, 15)]
+            self.assertEqual([f["type"] for f in frames], [9] if res["action"] else [])
+            self.assertEqual("放下手" in res["action"], expected)
+            self.assertEqual(res["say"], reply["say"])
+            self.assertEqual(last["action_report"]["status"], "sent" if frames else "none")
+
+    def test_delayed_action_canceled_during_wait_does_not_leak_or_use_cooldown(self):
+        def interrupt_next_sleep(kind, eng, sid, trace):
+            if kind == "pcm" and len(trace) == 3:
+                sleep = eng._sleep
+
+                def interrupt(dt):
+                    eng._sleep = sleep
+                    eng.interrupt(session_id=sid, turn_id="t")
+                eng._sleep = interrupt
+
+        for streaming in (True, False):
+            reply = dict(say="你好呀！", action_decision="execute", gesture="hair_tuck")
+            eng, v, res, last, _ = self._timed_action({"actionTiming": "after_pcm"}, streaming=streaming,
+                                                      hook=interrupt_next_sleep, reply=reply)
+            self.assertEqual(last["status"], "interrupted")
+            self.assertEqual(last["action_report"]["status"], "canceled")
+            self.assertFalse(any(r["frame"]["type"] == 9 for r in v.frames))
+            self.assertEqual(eng.snapshot(private=True)["turns"], 0)
+            r = eng.turn(dict(kind="normal", events=[dict(speaker="甲", text="你好")]), {},
+                         session_id=res["session_id"], request_id="r2", turn_id="t2")
+            self.assertEqual(r["action_source"], "gesture:hair_tuck")
+            self.assertEqual(sum(row["frame"]["type"] == 9 for row in v.frames), 1)
+
+    def test_failed_pcm_or_delayed_action_never_completes_the_turn(self):
+        for failed, sent in (("pcm", 0), (9, 9600)):
+            def fail(kind, *_):
+                if kind == failed:
+                    raise ConnectionError("offline test")
+
+            eng, v, _, last, _ = self._timed_action({"actionTiming": "after_pcm"}, hook=fail)
+            self.assertEqual(last["status"], "error")
+            self.assertEqual(last["action_report"]["status"], "not_sent" if failed == "pcm" else "failed")
+            self.assertEqual(last["sent_bytes"], sent)
+            self.assertFalse(any(r["frame"]["type"] == 9 for r in v.frames))
+            self.assertEqual(eng.snapshot(private=True)["turns"], 0)
+
     def _check_reply_action(self, focus, reply, expected="", *, streaming=True, thinking=False):
         llm = FakeLLM(reply=reply)
         eng, vidu, _, tts, _ = self.make(llm=llm, streaming_tts=streaming, thinking_action=thinking)

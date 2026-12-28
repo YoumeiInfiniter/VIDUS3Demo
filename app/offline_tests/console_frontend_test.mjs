@@ -1733,6 +1733,29 @@ test('voice admin panel loads current voice, switches id and uploads clone', asy
   assert(p.errors.length === 0, 'no JS errors: ' + p.errors.join('\n'));
 });
 
+test('reply timing and return are independent and the log uses the matching playback result', async () => {
+  const backend = makeRealBackend();
+  const p = makePage({fetch:backend.fetch});
+  await enterRealMode(p);
+  const s = p.state();
+  eq(p.call('readConfigFromUI').actionTiming, 'lead');
+  eq(p.call('readConfigFromUI').actionReturn, false);
+  p.getEl('cfgActionTiming').value = 'after_pcm';
+  eq(p.call('readConfigFromUI').actionReturn, false);
+  p.getEl('cfgActionReturn').checked = true;
+  p.click('btnSaveConfig');
+  s.events = [{id:1,t:0,speaker:'青',text:'挥个手',kind:'normal',status:'pending'}];
+  await p.call('generateRealReply', p.call('selectFocus'));
+  const cfg = backend.state.turnCalls.at(-1).config;
+  eq(cfg.actionTiming, 'after_pcm');
+  eq(cfg.actionReturn, true);
+  const last = {status:'sent', action_report:{status:'sent',offset_ms:181}};
+  p.call('finishRealPlaybackFromBackend','old', last);
+  assert(!s.logs.some(l => l.includes('+181 ms')));
+  p.call('finishRealPlaybackFromBackend',s.speaking.turnId, last);
+  assert(s.logs.some(l => l.includes('指令已发送') && l.includes('+181 ms')));
+});
+
 test('save config shows feedback and idle auto-topic obeys saved switch', async () => {
   const p = makePage({});
   await p.flush(10);
