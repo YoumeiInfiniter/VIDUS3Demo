@@ -1298,8 +1298,10 @@ function startSimulation() {
     renderAll();
     return;
   }
-  if (state.realMode && state.mode === 'ended') {
+  if (state.realMode && state.mode === 'ended' && state.backendState === 'ended') {
     addLog('真实会话已结束：如需新一场请先确认 ended，再重新点击“连接数字人”。');
+    setManualMsg('真实会话已结束，请确认 ended 后重新连接数字人。', 'err');
+    renderAll();
     return;
   }
   if (state.mode === 'ended' || state.mode === 'idle') {
@@ -1338,6 +1340,7 @@ function resumeSimulation() {
   state.timer = setInterval(tick, 100);
   addLog(`继续模拟（从 ${fmtClock(state.clock)}s）。`);
   renderAll();
+  triggerOpeningIfNeeded();
 }
 async function stopSimulation() {
   cancelPtt('stop');
@@ -2297,6 +2300,8 @@ function tick() {
     return;
   }
   if (!state.speaking) {
+    triggerOpeningIfNeeded();
+    if (state.thinking) { renderAll(); return; }
     const focus = selectFocus();
     if (focus) {
       if (state.realMode) {
@@ -2895,6 +2900,11 @@ async function connectVidu() {
       state.existingViduActive = false;
       state.verifyRequired = false;
       state.backendState = 'active';
+      if (state.mode === 'ended') {
+        state.mode = 'idle'; state.endingCompleted = false; state.gracefulEnd = null;
+        state.clock = 0; state.lastTick = null; state.speaking = null; state.thinking = false;
+        state.focus = null; state.currentTurnId = null; state.currentRequestId = null; state.activeTurn = null;
+      }
       if (state.rtcStage === 'idle') state.rtcStage = 'joined';
       armFirstFrameTimeout(data.session_id, connectToken);
       sendHeartbeatOnce();
@@ -2964,6 +2974,11 @@ async function connectVidu() {
     state.existingViduActive = false;
     state.verifyRequired = false;
     state.backendState = 'active';
+    if (state.mode === 'ended') {
+      state.mode = 'idle'; state.endingCompleted = false; state.gracefulEnd = null;
+      state.clock = 0; state.lastTick = null; state.speaking = null; state.thinking = false;
+      state.focus = null; state.currentTurnId = null; state.currentRequestId = null; state.activeTurn = null;
+    }
     if (state.rtcStage === 'idle') state.rtcStage = 'joined';
     armFirstFrameTimeout(data.session_id, connectToken);
     sendHeartbeatOnce();

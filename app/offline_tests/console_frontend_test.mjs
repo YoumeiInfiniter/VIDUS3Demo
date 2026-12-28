@@ -1648,6 +1648,44 @@ test('auto opening: real start sends one opening focus introducing theme/mainlin
   assert(p.errors.length === 0, 'no JS errors: ' + p.errors.join('\n') + ', ' + errors.join('\n'));
 });
 
+test('preview start/stop then real connect can start live and retry opening', async () => {
+  const backend = makeRealBackend({});
+  const p = makePage({ fetch: backend.fetch, autoOpening: true });
+  await p.flush(10);
+  p.click('btnStart');
+  await p.advance(300);
+  eq(p.state().mode, 'running', 'local preview runs');
+  assert(!p.state().realMode, 'preview has no real session');
+  p.click('btnStop');
+  await p.flush(10);
+  eq(p.state().mode, 'ended', 'local preview stops');
+  await enterRealMode(p);
+  eq(p.state().mode, 'idle', 'fresh real session clears stale ended mode');
+  p.click('btnStart');
+  await p.advance(200);
+  eq(p.state().mode, 'running', 'real start accepted after connect');
+  eq(backend.state.turnCalls.length, 1, 'opening sent after connect and start');
+  eq(backend.state.turnCalls[0].focus.kind, 'opening', 'opening focus');
+  assert(!p.state().logs.some(l => l.includes('真实会话已结束')), 'no stale real-ended rejection');
+
+  // 预演暂停中连接，点继续时也应补发开场，而不是一直等不到第一轮
+  const backend2 = makeRealBackend({});
+  const p2 = makePage({ fetch: backend2.fetch, autoOpening: true });
+  await p2.flush(10);
+  p2.click('btnStart');
+  await p2.advance(200);
+  p2.click('btnPause');
+  await p2.flush(8);
+  eq(p2.state().mode, 'paused', 'preview paused');
+  await enterRealMode(p2);
+  p2.click('btnResume');
+  await p2.advance(200);
+  eq(p2.state().mode, 'running', 'resumed real session');
+  eq(backend2.state.turnCalls.length, 1, 'opening sent after resume');
+  eq(backend2.state.turnCalls[0].focus.kind, 'opening', 'resume opening kind');
+  assert(p.errors.length + p2.errors.length === 0, 'no JS errors: ' + p.errors.concat(p2.errors).join('\n'));
+});
+
 test('all el() ids exist in HTML (wire abort regression)', async () => {
   const ids = new Set([...HTML.matchAll(/\bid="([^"]+)"/g)].map(m => m[1]));
   const refs = [...INLINE_SCRIPT.matchAll(/el\('([^']+)'\)/g)].map(m => m[1]);
