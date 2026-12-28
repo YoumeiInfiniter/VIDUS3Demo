@@ -820,16 +820,43 @@ function nowStr() { return new Date().toLocaleTimeString(); }
 function addLog(msg) { state.logs.push(`[${nowStr()}] ${msg}`); if (state.logs.length > 120) state.logs = state.logs.slice(-120); renderLog(); }
 function fmtClock(t) { return (Math.max(0, t)).toFixed(1); }
 function normText(t) { return String(t).replace(/[^\p{L}\p{N}]+/gu, '').toLowerCase(); }
-function similarText(a, b) {
-  const na = normText(a), nb = normText(b);
-  if (!na || !nb) return false;
-  if (na === nb) return true;
-  if ((na.includes(nb) || nb.includes(na)) && Math.min(na.length, nb.length) >= 2) return true;
-  const grams = s => { const set = new Set(); if (s.length < 2) { if (s) set.add(s); return set; } for (let i = 0; i < s.length - 1; i++) set.add(s.slice(i, i + 2)); return set; };
-  const ga = grams(na), gb = grams(nb);
-  if (!ga.size || !gb.size) return false;
-  let inter = 0; for (const g of ga) if (gb.has(g)) inter++;
-  return inter / (ga.size + gb.size - inter) >= 0.6;
+// Build an index for this dispatch only. Both substring and Jaccard matches
+// share at least one bigram (or the same one-character key).
+function clusterNormals(events) {
+  const groups = [], postings = new Map(), known = new Map();
+  for (const event of events) {
+    const text = normText(event.text);
+    if (!text) { groups.push([event]); continue; }
+    const grams = new Set();
+    if (text.length === 1) grams.add(text);
+    for (let i = 1; i < text.length; i++) grams.add(text.slice(i-1, i+1));
+    // A later bridge may have made an earlier group eligible since a repeat.
+    let group = known.get(text) ?? groups.length;
+    if (group) {
+      const hits = new Map();
+      for (const g of grams) {
+        for (const row of postings.get(g) || []) {
+          if (row.group < group) hits.set(row, (hits.get(row) || 0) + 1);
+        }
+      }
+      for (const [row, count] of hits) {
+        if (row.group >= group) continue;
+        if (count / (grams.size + row.size - count) >= 0.6 ||
+            (count === Math.min(row.size, grams.size) && Math.min(text.length, row.text.length) >= 2 &&
+             (text.includes(row.text) || row.text.includes(text)))) group = row.group;
+      }
+    }
+    if (group === groups.length) groups.push([]);
+    groups[group].push(event);
+    if (known.get(text) === group) continue;
+    known.set(text, group);
+    const row = {group, text, size: grams.size};
+    for (const g of grams) {
+      if (!postings.has(g)) postings.set(g, []);
+      postings.get(g).push(row);
+    }
+  }
+  return groups;
 }
 function esc(s) { return String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
 function parseScenarioText(text) {
@@ -1378,27 +1405,21 @@ function selectFocus() {
     return { kind, reason, events: [chosen] };
   }
   const normals = pending.filter(e => e.kind === 'normal');
-  const clusters = [];
-  for (const e of normals) {
-    let placed = false;
-    for (const cl of clusters) {
-      if (cl.some(o => similarText(e.text, o.text))) { cl.push(e); placed = true; break; }
-    }
-    if (!placed) clusters.push([e]);
-  }
+  const clusters = clusterNormals(normals);
   const score = cl => {
     const users = new Set(cl.map(e => e.speaker)).size;
     const question = cl.some(e => /[？?]|吗|几岁/.test(e.text)) ? 0.5 : 0;
     const newest = Math.max(...cl.map(e => e.t));
     return users * 1.5 + cl.length * 0.8 + question + newest * 0.002;
   };
-  clusters.sort((a, b) => score(b) - score(a));
-  chosen = clusters[0];
+  let best = -Infinity;
+  for (const group of clusters) {
+    const value = score(group);
+    if (value > best) { best = value; chosen = group; }
+  }
   kind = chosen.length === 1 ? 'normal' : 'merged';
   reason = kind === 'merged' ? `相似/重复合并 ${chosen.length} 条（来自：${[...new Set(chosen.map(e => e.speaker))].join('、')}）` : `普通弹幕按节目效果/提问启发式选中：${chosen[0].speaker}`;
-  state.events.forEach(e => {
-    if (chosen.some(c => c.id === e.id)) e.status = 'selected';
-  });
+  for (const event of chosen) event.status = 'selected';
   return { kind, reason, events: chosen };
 }
 // Local evidence only. Choose from B's candidates without consuming anyone's turn.
@@ -1470,6 +1491,12 @@ function topRoomClues(ranked) {
 function selectLinkedClues(primary, candidates) {
   const {speakers, originals, continuing, terms} = roomSubject(primary);
   const subjectWords = text => roomTerms(text.replace(/更正|改口|纠正|口误|说错|打错|记错|搞错/g,' '));
+  // A new viewer may ask about a public phrase in a third party's story.
+  // Never reinterpret a direct @, or a personal question, as a room-wide relay.
+  const ask = primary.length === 1 ? primary[0].text : '';
+  const follow = /^(?:主播)?(?:所以|那|后来|结果|刚来|刚进来|为什么|怎么都在刷)/.test(ask) &&
+    /[?？]|谁|哪|怎么|什么|啥|吗|呢/.test(ask) && !/[我@＠]/.test(ask)
+    ? roomTerms(ask.replace(/直播间|怎么都在刷|都在刷|为什么|所以|刚来|刚进来|是谁|是什么/g, ' '), 3) : new Set();
   const revised = primary.filter(e => roomCorrection.test(e.text))
     .map(event => ({event, words: subjectWords(event.text)}));
   const rows = [];
@@ -1482,11 +1509,14 @@ function selectLinkedClues(primary, candidates) {
         /[?？]|吗$|^(?:主播)?(?:帮我|请你|来首|点歌|唱首|关注)/.test(text)) continue;
     const mentions = [...text.matchAll(/[@＠]([\p{L}\p{N}_-]+)/gu)].map(m => m[1]);
     const named = text.match(/^我是(.{1,20}?)的(?:同事|同学|同桌|室友|朋友|队友|家人|邻居)/u);
-    if (named) mentions.push(named[1]);
+    const relay = named && !mentions.length && !speakers.has(named[1]) && follow.size &&
+      !/别念|别说|别提|不要|保密|隐私|真名|地址|手机号|电话|微信|学校|座位|身份证|撤回|\d{7,}/.test(text) &&
+      [...follow].some(phrase => text.slice(named[0].length).toLowerCase().includes(phrase));
+    if (named && !relay) mentions.push(named[1]);
     if (mentions.some(n => !speakers.has(n))) continue;
     const same = speakers.has(speaker);
     const addressed = mentions.length > 0;
-    if (!same && !addressed && /^(?:我(?:的|家|们|刚|也|这|在|和|跟|去|来|上次)|换个话题|说个别的)/.test(text)) continue;
+    if (!relay && !same && !addressed && /^(?:我(?:的|家|们|刚|也|这|在|和|跟|去|来|上次)|换个话题|说个别的)/.test(text)) continue;
     const words = subjectWords(text);
     const replacement = revised.find(r => r.event.speaker === speaker && roomEarlier(event, r.event) &&
       [...words].some(w => r.words.has(w)));
@@ -1498,17 +1528,19 @@ function selectLinkedClues(primary, candidates) {
     const correction = roomCorrection.test(text);
     const chatter = /(?:音乐|音效|声音|画质|背景|歌声).{0,5}(?:好听|好看|真棒|卡了|太小)/.test(text);
     if (!addressed && !overlap && (chatter || (correction && !same))) continue;
-    const item = {event, key, words, correction, same, addressed, overlap};
+    const item = {event, key, words, correction, same, addressed, overlap, relay};
     rows.push(item);
     if (correction && same) revised.push(item);
   }
   const ranked = [];
   const anchors = [];
+  const ambiguous = rows.filter(item => item.relay).length > 1;
   for (const item of rows) {
+    if (item.relay && ambiguous) continue;
     const {event, addressed, same, overlap, correction} = item;
     const followUp = same && continuing.has(event.speaker) && (!correction || item.hasEarlier);
     if (!addressed && !overlap && !followUp) continue;
-    item.reason = addressed ? '明确点名' : correction ? '同一事项更正' : overlap ? '用词相关' : '同昵称接话';
+    item.reason = item.relay ? '换人追问同一用词' : addressed ? '明确点名' : correction ? '同一事项更正' : overlap ? '用词相关' : '同昵称接话';
     item.score = (correction ? 8 : 0) + (addressed ? 7 : 0) + (same ? 3 : 0) + Math.min(overlap,3);
     ranked.push(item);
     if (same && primary.length === 1) anchors.push(item);
@@ -1517,7 +1549,7 @@ function selectLinkedClues(primary, candidates) {
   for (const anchor of anchors.slice(0,2)) {
     const phrases = roomTerms(anchor.event.text, 3);
     for (const item of rows) {
-      if (item.same || item.score || item.key === anchor.key || !roomEarlier(anchor.event,item.event)) continue;
+      if (item.relay || item.same || item.score || item.key === anchor.key || !roomEarlier(anchor.event,item.event)) continue;
       const shared = [...roomTerms(item.event.text, 3)].filter(w => phrases.has(w));
       if (!shared.length) continue;
       item.anchor = anchor;
@@ -1527,6 +1559,26 @@ function selectLinkedClues(primary, candidates) {
     }
   }
   return topRoomClues(ranked);
+}
+// When the last 60 messages fill up, reserve up to two extra candidates
+// for on-topic corrections. Never expand the time window or the model budget.
+function earlierCorrections(primary, arrived, cut, clip) {
+  if (primary.length !== 1 || arrived.length <= 60) return [];
+  const {speakers, terms} = roomSubject(primary);
+  if (!speakers.size || !terms.size) return [];
+  const found = [];
+  for (let i = arrived.length - 61; i >= 0 && found.length < 2; i--) {
+    const raw = arrived[i];
+    if (cut != null && raw.t <= cut) break;
+    if (raw.status !== 'pending' || !roomCorrection.test(raw.text.slice(0,400))) continue;
+    const event = clip(raw);
+    if (!roomCorrection.test(event.text)) continue;
+    const mentions = [...event.text.matchAll(/[@＠]([\p{L}\p{N}_-]+)/gu)].map(m => m[1]);
+    if (mentions.length ? mentions.some(n => !speakers.has(n)) : !speakers.has(raw.speaker)) continue;
+    const words = roomTerms(event.text.replace(/[@＠][\p{L}\p{N}_-]+|更正|改口|纠正|口误|说错|打错|记错|搞错/gu,' '));
+    if ([...words].some(w => terms.has(w))) found.unshift(event);
+  }
+  return found;
 }
 // Freeze the audience view at dispatch. Only selectFocus owns queue transitions.
 function roomSnapshot(focus) {
@@ -1539,10 +1591,11 @@ function roomSnapshot(focus) {
     !ids.has(e.id) && ['paid', 'normal'].includes(e.kind) &&
     ['pending', 'selected', 'failed'].includes(e.status) && e.t > now - 15 && e.t <= now
   ).sort((a, b) => a.t - b.t || a.id - b.id);
-  const events = arrived.slice(-60).map(({id,t,kind,status,speaker,text}) => ({
+  const clip = ({id,t,kind,status,speaker,text}) => ({
     id, t, kind, status, speaker: Array.from(speaker.slice(0,80)).slice(0,40).join(''),
     text: Array.from(text.slice(0,400)).slice(0,200).join('')
-  }));
+  });
+  const events = arrived.slice(-60).map(clip);
   if (mode === 'clues') return {mode, now, total: arrived.length, ...selectRoomClues(focus.events, events)};
   if (mode === 'linked') {
     // Preview applies the transition after this snapshot; real dispatch applies it before.
@@ -1550,7 +1603,12 @@ function roomSnapshot(focus) {
     const cut = state.pendingTheme ? now : state.roomThemeCut;
     const blocked = cut != null && (now === cut || focus.events.some(e => e.t <= cut));
     const current = cut == null ? events : events.filter(e => e.t > cut);
-    return {mode, now, total: arrived.length, blocked, ...selectLinkedClues(focus.events, blocked ? [] : current)};
+    const extra = blocked ? [] : earlierCorrections(focus.events, arrived, cut, clip);
+    const view = selectLinkedClues(focus.events, blocked ? [] : extra.concat(current));
+    view.events.forEach((e,i) => {
+      if (extra.includes(e)) view.reasons[i] = '早到更正 · ' + view.reasons[i];
+    });
+    return {mode, now, total: arrived.length, blocked, ...view};
   }
   return {mode, now, total: arrived.length, events};
 }
@@ -3328,7 +3386,9 @@ function roomPreview(room) {
     `<br>#${esc(e.id)} · ${esc(room.reasons[i])} · ${esc(e.speaker)}：${esc(e.text)}`
   ).join('');
   if (room.blocked) return '<div class="hint">D · 转场保护，本轮仅看主问题，不附带现场补充</div>';
-  const scope = room.total > 60 ? `从最近 60 / ${room.total} 条中选取` : `近 15 秒另有 ${room.total} 条`;
+  const scope = room.mode === 'linked' && room.total > 60
+    ? `近 15 秒 ${room.total} 条，最近 60 条及相关更正`
+    : room.total > 60 ? `从最近 60 / ${room.total} 条中选取` : `近 15 秒另有 ${room.total} 条`;
   return `<div class="hint">${room.mode === 'linked' ? 'D' : 'C'} · 只读参考 ${room.events.length} 条（${scope}）${lines || ' · 无相关补充'}</div>`;
 }
 function renderFocus() {

@@ -561,6 +561,59 @@ function replayAudienceViews(relay = false) {
   return steps;
 }
 
+test('indexed clustering keeps the earliest matching group even after a bridge', () => {
+  const p = makePage({});
+  const input = ['上台','跳舞','上台跳舞','跳舞','哈','哈','哈哈','！','！','aBCde','abcdF'];
+  const groups = p.call('clusterNormals',input.map((text,id)=>({text,id})));
+  eq(groups.map(g=>g.map(x=>x.id).join(',')).join('/'),'0,2,3/1/4,5/6/7/8/9,10');
+});
+
+test('D retains a related correction displaced by votes without changing B, C or the queue', () => {
+  const p = makePage({}), s = p.state();
+  s.clock = 20;
+  const f = {kind:'normal',events:[{id:90,t:19,speaker:'小七',text:'主播帮忙确认一下入场从哪个门走？'}]};
+  s.events = Array.from({length:80},(_,i)=>({id:i+1,t:10+i/10,speaker:'观众'+i,kind:'normal',status:'pending',text:'111'}));
+  s.events[0].text = '@小七 更正，入场改在西门';
+  s.events[1].text = '@小七姐 更正，入场改在北门';
+  s.events[2].text = '@小七 更正，比赛改在明天';
+  const snap = mode => {p.getEl('roomMode').value = mode;return p.call('roomSnapshot',f)};
+  eq(snap('window').events.length,60);
+  eq(snap('clues').events.length,0);
+  const view = snap('linked');
+  eq(view.events.map(e=>e.id).join(','),'1');
+  includes(view.reasons[0],'早到更正');
+  assert(s.events.every(e=>e.status==='pending'));
+  for (const status of ['selected','failed']) {
+    s.events[0].status=status;
+    eq(snap('linked').events.length,0);
+  }
+  s.events[0].status='pending';
+  s.roomThemeCut=11;
+  eq(snap('linked').events.length,0);
+  s.roomThemeCut=null;
+  s.events[0].t=5;
+  eq(snap('linked').events.length,0);
+});
+
+test('D uses a public phrase behind a named story, not private details or unrelated mentions', () => {
+  const p = makePage({}), s = p.state();
+  s.clock=6;
+  p.getEl('roomMode').value='linked';
+  const f={kind:'normal',events:[{id:7,t:6,speaker:'锅盖',text:'所以大客户是谁啊？'}]};
+  const ask = (...lines) => {
+    s.events=lines.map((text,i)=>({id:1+i,text,t:2+i,speaker:'来客'+i,status:'pending',kind:'normal'}));
+    return p.call('roomSnapshot',f).events.length;
+  };
+  const story='我是小陈的同事，领导去见大客户';
+  eq(ask(story),1);
+  eq(ask(story, '我是阿甲的同事，大客户来访'),0);
+  eq(ask(story+'，真名别说'),0);
+  eq(ask(story+' @小陈'),0);
+  eq(ask('我是大客户的朋友，只是来打卡'),0);
+  f.events[0].text='所以我也是大客户吗？';
+  eq(ask(story),0);
+});
+
 test('four views preserve the main question and isolate two earlier details', () => {
   const steps = replayAudienceViews();
   const {focus,window,clues} = steps.at(-1);
