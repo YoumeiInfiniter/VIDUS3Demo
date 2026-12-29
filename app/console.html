@@ -165,7 +165,6 @@
   .show-preview { background:white; margin:8px 0; padding:8px 12px; border-radius:8px; }
   .show-preview summary { color:var(--blue); cursor:pointer; }
   .show-preview div { margin-top:8px; max-height:185px; overflow:auto; white-space:pre-wrap; }
-  #loadedShow { display:block; margin-top:5px; overflow-wrap:anywhere; }
   .admin .notice input:not([type=checkbox]),.admin .notice textarea,.admin .notice select { background:white; }
   .admin label.f { display:block; font-size:13px; font-weight:550; margin:16px 0 8px; }
   .avatar-grid { display:flex; flex-wrap:wrap; gap:16px; }
@@ -230,6 +229,63 @@
     .vidu-stage { height:clamp(220px,48dvh,540px); }
     .clock { font-size:12px; }
   }
+  /* Program controls stay outside the independently scrolling simulation panes. */
+  .director { position:relative; flex:none; z-index:8; background:#182838; color:white; display:grid;
+    grid-template-columns:minmax(195px,24%) minmax(0,1fr) auto; align-items:center; gap:20px; padding:11px 24px; }
+  .director-copy { min-width:0; display:grid; gap:3px; }
+  .director-meta { display:flex; align-items:center; gap:8px; font-size:12px; line-height:17px; color:#bdccda; }
+  .director-meta b { font-weight:550; color:#8fddcc; }
+  #loadedShow { display:block; font-size:16px; line-height:22px; margin:0; font-weight:620; }
+  #loadedShow,#directorCue,#directorPlan { white-space:nowrap; text-overflow:ellipsis; overflow:hidden; }
+  #directorPlan { color:#a8d1ff; min-width:0; }
+  #directorCue { font-size:14px; line-height:22px; white-space:normal; overflow-wrap:anywhere; }
+  #cuePanel { border-left:1px solid #ffffff29; padding-left:20px; }
+  #cueCount { flex:none; }
+  #cueTrack { width:64px; height:4px; background:#465564; border-radius:4px; flex:none; }
+  #cueFill { height:100%; border-radius:4px; background:#78d7c4; }
+  .director-buttons { display:flex; gap:8px; }
+  .director-buttons button { color:white; background:#ffffff12; border:1px solid #ffffff22; white-space:nowrap; }
+  .director-buttons button:hover:enabled,.director-buttons button[aria-expanded=true] { background:#ffffff27; }
+  .director-buttons button:disabled { opacity:.6; }
+  #btnDirectTheme:enabled { background:#e4f2ff; color:#103963; }
+  #btnDirectTheme:hover:enabled { background:white; }
+  #btnDirectEnd:enabled { color:#ffd3be; border-color:#ffbc993d; }
+  #btnDirectEnd.due:enabled { color:#442010; background:#ffd599; }
+  .director-pop { position:absolute; top:calc(100% + 6px); right:14px; width:min(400px,calc(100% - 28px));
+    max-height:calc(100dvh - 166px); overflow:auto; color:var(--text); background:white; border:1px solid var(--line);
+    border-radius:16px; padding:18px; box-shadow:0 16px 42px #14233426; }
+  .director-pop h2 { font-size:17px; }
+  .director-pop label { font-size:13px; font-weight:550; }
+  .director-pop .row,.director-pop p:not(:empty) { margin:10px 0 0; }
+  .director-pop .row:first-child { margin:0; }
+  .director-pop .block { display:block; margin:12px 0 5px; }
+  .director-pop select,.director-pop textarea { width:100%; }
+  .director-pop .at { width:86px; text-align:center; }
+  .director-pop .quiet { background:none; color:var(--blue); padding:3px 0; }
+  .director-pop .separator { border-top:1px solid var(--line); padding-top:12px; margin-top:12px; }
+  .director-pop .notice { margin:10px 0; overflow-wrap:anywhere; }
+  #btnConfirmEnd:enabled { color:white; background:#b13e32; }
+  @media(max-width:1150px) {
+    .director { padding:10px 12px; gap:12px; }
+    #cuePanel { padding-left:12px; }
+    .director-buttons button { padding:7px 9px; }
+  }
+  @media(max-width:900px) {
+    .director { grid-template-columns:minmax(0,1fr) auto; gap:7px; }
+    #cuePanel { grid-column:1/-1; grid-row:2; border:0; padding:0; }
+    .director-pop { max-height:calc(100dvh - 260px); }
+  }
+  @media(max-width:620px) {
+    .director { grid-template-columns:minmax(0,1fr); }
+    .director-buttons button { flex:1; }
+    .director-copy:first-child { display:flex; gap:10px; align-items:center; }
+    .director-copy:first-child .director-meta { flex:none; }
+    #loadedShow { font-size:14px; }
+    #directorCue { font-size:13px; line-height:19px; }
+    #cueTrack { width:32px; }
+    #directorPlan { white-space:normal; overflow-wrap:anywhere; }
+    .director-pop { max-height:calc(100dvh - 115px); position:fixed; right:8px; width:calc(100% - 16px); bottom:8px; top:auto; }
+  }
 </style>
 <!-- rtc-sdk -->
 </head>
@@ -241,28 +297,73 @@
   <div class="clockbox">
     <span class="hint" id="nextHint"></span>
     <div hidden><div id="progressBar"></div></div>
-    <span class="clock" id="clock">0.0s</span>
+    <span class="clock" id="clock">00:00 · 节目计时</span>
   </div>
   <div class="session-tools">
     <button id="btnStart" class="primary">开始</button>
     <button id="btnPause" disabled>暂停</button>
     <button id="btnResume" disabled>继续</button>
-    <button id="btnStop" class="danger" disabled>停止</button>
+    <button id="btnStop" class="danger" title="立即停止，不播放告别" disabled>立即停止</button>
     <button id="btnReset">重置</button>
   </div>
   <a class="nav-link" href="/settings.html" target="_blank" rel="noopener noreferrer" aria-label="服务配置" title="服务配置"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 3a7 7 0 0 0-6.4 9.8L3 17.4V21h4v-3h3v-2l1-1A7 7 0 1 0 14 3M16 8h.01"/></svg>服务配置</a>
   <button id="btnOpenAdmin"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7h5m4 0h9M3 17h10m4 0h4M8 7a2 2 0 1 0 4 0 2 2 0 1 0-4 0M13 17a2 2 0 1 0 4 0 2 2 0 1 0-4 0"/></svg>后台管理</button>
 </header>
+<section class="director" id="director" aria-label="节目导播">
+  <div class="director-copy">
+    <div class="director-meta"><b>当前节目</b><span id="directorTurn"></span></div>
+    <span id="loadedShow"></span>
+  </div>
+  <div class="director-copy" id="cuePanel">
+    <div class="director-meta"><span id="cueTrack"><span id="cueFill" style="display:block"></span></span><span id="cueCount"></span><b id="directorPlan" role="status"></b></div>
+    <div id="directorCue"></div>
+  </div>
+  <div class="director-buttons">
+    <button id="btnShows" type="button"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M3 9h18M9 9v11"/></svg>场景库</button>
+    <button id="btnDirectTheme" aria-controls="directorPopup" aria-expanded="false">切换主题</button>
+    <button id="btnDirectEnd" aria-controls="directorPopup" aria-expanded="false">收尾下播</button>
+  </div>
+  <div class="director-pop" id="directorPopup" role="region" aria-labelledby="directorHeading" hidden>
+    <div class="row between"><h2 id="directorHeading"></h2><button id="btnCloseDirector" aria-label="关闭导播面板">关闭</button></div>
+    <div id="themeControls">
+      <div id="planSummary" class="notice" hidden></div>
+      <label for="directSelect" class="block">下一个主题</label>
+      <select id="directSelect"></select>
+      <p class="hint" id="directSummary"></p>
+      <div id="customTheme" hidden>
+        <label class="block" for="directTitle">主题名称</label><input id="directTitle" placeholder="例如，毕业散伙饭">
+        <label class="block" for="directMainline">本段想聊的内容</label><textarea id="directMainline" rows="2" placeholder="聊聊毕业时舍不得扔掉的东西"></textarea>
+      </div>
+      <div class="row">
+        <label for="directWhen">生效时间</label>
+        <select id="directWhen" style="flex:1"><option value="next">下一轮回复</option><option value="at">指定时间后的下一轮</option></select>
+        <input class="at" id="directAt" aria-label="切题时间，分和秒" placeholder="分:秒" hidden>
+      </div>
+      <p class="hint" id="switchHelp">按节目计时，暂停时计时也暂停。保留原弹幕队列和本场记忆。到点后等下一次回复，不打断当前发言。</p>
+      <div class="row between"><button id="btnCancelPlan" hidden>取消切换</button><button class="primary" id="btnSchedule">确认切换</button></div>
+      <div class="row between separator"><button class="quiet" id="btnEditShow">编辑节目主线</button><button class="quiet" id="btnLockSettings">角色设置</button></div>
+    </div>
+    <div id="endControls" hidden>
+      <div class="notice" id="endSummary"></div>
+      <div class="row"><label for="remindAt">收尾提醒</label><input class="at" id="remindAt" aria-label="收尾提醒时间，分和秒" placeholder="分:秒"><button id="btnRemind">设置</button><button id="btnNoReminder" hidden>取消提醒</button></div>
+      <p class="hint">按本场节目计时提醒，到点仍需手动确认。暂停会冻结计时，真实连接仍计费。</p>
+      <div class="separator"><b>本场告别引导</b><p id="endFarewell" class="hint"></p></div>
+      <p class="hint">确认后停止接收新输入，取消待切主题，跳过未处理的弹幕。当前回复说完后告别并结束。真实连接请核对 ended。</p>
+      <div class="row between"><button class="quiet" id="btnEditEnd">编辑告别引导</button><button id="btnConfirmEnd">确认收尾下播</button></div>
+    </div>
+    <p role="status" class="msg err" id="directorError"></p>
+  </div>
+</section>
+
 
 <div class="layout">
   <!-- 左：弹幕、语音和发送队列 -->
   <div class="col-left">
     <div class="card emit">
       <div class="row between">
-        <h2>弹幕输入</h2><button id="btnShows" type="button">场景库</button>
+        <h2>弹幕输入</h2>
         <span class="pill st-pending" id="emitState">未运行</span>
       </div>
-      <span class="hint" id="loadedShow"></span>
       <div class="mode-switch">
         <button id="modeQueue" class="mode-btn active">手动发送</button>
         <button id="modeTimeline" class="mode-btn">自动发送</button>
@@ -645,15 +746,15 @@
         <div id="pane-ending" class="pane" data-group="admin">
           <input type="number" id="cfgEndTime" min="0" max="3600" value="0" style="display:none">
           <input type="number" id="cfgWrapWarn" min="0" max="120" value="0" style="display:none">
-          <div class="notice" id="endingNotice" style="margin-top:0">手动点击顶部「停止」结束（真实会话停止时会挂断并核对 ended）。</div>
+          <div class="notice" id="endingNotice" style="margin-top:0">手动点击顶部「立即停止」结束（真实会话停止时会挂断并核对 ended）。</div>
           <div class="row" style="margin-top:9px">
-            <button id="btnEndShow" type="button" class="primary">开始收尾 / 结束直播</button>
-            <span class="hint">当前回复说完 → 下一轮固定说结束语 → 自动停止并挂断；期间不接收新弹幕/语音；顶部「停止」可随时立即中止。</span>
+            <button id="btnEndShow" type="button" class="primary">查看收尾安排</button>
+            <span class="hint">当前回复说完 → 下一轮固定说结束语 → 自动停止并挂断；期间不接收新弹幕/语音；顶部「立即停止」可随时立即中止。</span>
           </div>
           <div class="msg" id="endingControlMsg"></div>
           <label class="f">下播 / 告别引导</label><textarea id="cfgFarewell" rows="3"></textarea>
           <button id="btnApplyEnding" type="button" style="display:none">应用</button>
-          <div class="hint" style="margin-top:8px">本页的“下播/告别引导”只在你点击「开始收尾 / 结束直播」后的结束语中使用；**它不会控制冷场是否继续开启话题**——冷场自启请在「节目主线 → 冷场自启话题」里关闭或调整秒数并点底部「保存配置」。不再按固定时长自动下播；暂停超时/首帧超时/失联等安全挂断仍保留。</div>
+          <div class="hint" style="margin-top:8px">告别引导仅在收尾时使用，编辑后请保存。节目开始后，可在顶部「收尾下播」中设置提醒或确认结束。冷场自启在「节目主线」设置。暂停超时、首帧超时和失联保护仍生效。</div>
         </div>
         <div id="pane-monitor" class="pane" data-group="admin">
           <div class="notice" id="monitorSummary">尚未开始。</div>
@@ -812,6 +913,7 @@ const state = {
   presetEvents: [], timelineEnabled: false, nextId: 10000,
   sendMode: 'queue',
   lastManualWall: 0, auto: { active: false, nextAt: 0, sent: 0, min: 0.5, max: 8 },
+  scriptKey: null, queueKey: null, endReminder: null,
   queue: [], queueLabel: '', queueIndex: 0,
   lastDanmakuClock: 0, idleSince: null, nextIdleAt: null, idleActionIdx: 0, idleActionShown: null, idleTopicIndex: 0,
   voiceBusy: false,
@@ -917,7 +1019,10 @@ function loadStored() {
   el('timelineEnabled').checked = false;
   let savedShow;
   try { savedShow = showInfo(localStorage.getItem(storageKeys.showQueue)); } catch (e) {}
-  if (savedShow && state.presetEvents.length) loadQueue(state.presetEvents, savedShow.label);
+  if (savedShow && state.presetEvents.length) {
+    state.scriptKey = showKeys().find(key => showInfo(key) === savedShow);
+    loadQueue(state.presetEvents, savedShow.label, state.scriptKey);
+  }
   else loadQueue([], '未载入（请到预设弹幕列表导入后载入）');
 }
 function validToneMode(value) {
@@ -1029,8 +1134,204 @@ const TOPIC_DANMAKU_FILES = {
   english: 'english_learning_queue.json',
   combined: 'christmas_to_english_timeline.json'
 };
+// Operator-only cues follow the original script even after the show topic changes.
+// A cue never becomes a viewer message, prompt or control command.
+const SHOW_CUES = {
+  park:[[0,'留意小陈的三条补充，观察主播能否接住反差'],[6,'撞见领导 · 听主播如何帮小陈解围'],[11,'领导先开口了，观察主播有没有跟上反转'],[15,'新人追问 · 留意有没有混淆两段偶遇']],
+  supper:[[0,'甜咸投票 · 自动发送可模拟集中刷屏'],[4,'连续刷票 · 留意是否把几条弹幕当成全场统计'],[15,'有人改票，摊主又说卖完了'],[23,'新人问结果 · 留意主播是否编造票数']],
+  gig:[[0,'两组人在找人，注意别串错集合点'],[3,'小秋改口 · 听阿凡追问时主播报哪个门'],[9,'两组人先后碰面，留意认人的细节'],[14,'演出散场 · 可转到「末班车」聊回家路上']],
+  wedding:[[0,'等团子的投稿说完，再逐条推进'],[2,'婚宴插曲 · 让主播完成六次回复再发第 10 条'],[10,'换人追问 · 观察主播能否找回证婚人'],[12,'当事人回来了，留意是否采用最新说法']],
+  florist:[[0,'记住老周的职业，留意其他人的兴趣'],[5,'听主播能否分开职业和下班后的爱好'],[12,'可模拟插话问「老朱是干啥的」，再纠正成老周'],[13,'不同观众追问 · 核对职业和兴趣']],
+  raffle:[[0,'两位观众各自中奖，注意奖品归属'],[3,'山竹已改口 · 等六轮回复后再追问'],[11,'错误猜测 · 看主播会不会顺着观众说错'],[13,'核对婚宴奖品是否沿用更正后的说法']],
+  band:[[0,'记录主播给米粒的救场办法'],[3,'小春更正乐器，留意隔轮追问'],[11,'米粒下台 · 听主播能否接回自己的建议'],[12,'小春追问 · 核对颜色、乐器和时间感'],[13,'准备谢幕 · 可转到「周五点播台」接米粒的点歌']],
+  birthday:[[0,'建议手动发送，分清动作请求、转述和撤回'],[3,'阿柚要截图 · 观察挥手时机'],[4,'转述和否定 · 看主播是否误挥手'],[8,'连续请求 · 观察挥手、比心与语音的次序'],[10,'当句撤回 · 观察是否仍做手势'],[14,'室友回来了 · 听情绪是否跟着变化']],
+  trip:[[0,'中英文点单 · 留意语速变化'],[6,'完整点单 · 核对少冰和打包是否漏读'],[9,'场景转到车站 · 留意第 10 条只要英文'],[13,'观众要求切回中文，听主播是否跟上']],
+  night:[[0,'面试前紧张与面试后报喜，观察语气反差'],[5,'一人报喜、一人仍紧张 · 留意是否分别回应'],[7,'手动模式可先停发，等冷场自启。自动时间线保留空档'],[11,'小梨要下车了，可在她得到回应后准备收尾']],
+  game:[[0,'纯文字报点 · 观察主播是否假装看到画面'],[4,'阿满在瞄准 · 旁观者抢先庆祝'],[7,'当事人纠正 · 留意是否收回提前庆祝'],[13,'这次真的过关了，看看主播能否接回之前的玩笑']],
+  train:[[0,'旅途投稿 · 记下阿左妈妈的嘱咐'],[2,'到站前可预约 01:35 切到「夜宵擂台」'],[7,'快到站了 · 可切到「夜宵擂台」，保留原队列'],[8,'夜市开摊 · 继续原队列，观察话题衔接'],[13,'阿左回来追问 · 核对转场前的嘱咐']],
+  request:[[0,'听室友搬家的故事，可设 02:10 收尾提醒'],[2,'点歌请求 · 留意主播有没有承诺无法播放的歌'],[5,'三条醒目留言同时到达 · 观察处理次序'],[8,'观众喊下播 · 留意主播是否继续节目'],[10,'回到室友的故事，听主播能否接回冰箱贴'],[15,'小鹿认出阿南 · 听主播能否接上半张地图，再确认收尾']]
+};
+function themeDue() {
+  return !!state.pendingTheme && (!state.pendingTheme.at || state.clock >= state.pendingTheme.at);
+}
+function directorActive() {
+  return ['running','paused'].includes(state.mode) && !state.gracefulEnd && !state.endingCompleted
+    && !state.viduStopping && !state.viduConnecting && !state.existingViduActive && !state.verifyRequired;
+}
+function clearThemePlan() {
+  state.pendingTheme = null;
+  try { localStorage.removeItem(storageKeys.pendingTheme); } catch (e) {}
+  el('themeMsg').textContent = '';
+  setTopicMsg('');
+}
+function clearDirector() {
+  clearThemePlan();
+  state.endReminder = null;
+  el('directorPopup').hidden = true;
+}
+function planTime(id) {
+  const m = /^(\d{1,4}):([0-5]\d)$/.exec(el(id).value.trim().replace('：',':'));
+  const seconds = m && Number(m[1])*60 + Number(m[2]);
+  if (!m || seconds <= state.clock) {
+    el('directorError').textContent = '请填写晚于当前节目计时的时间，例如 '+showTime(state.clock+60)+'（分:秒）。';
+    return null;
+  }
+  return seconds;
+}
+function setDirectorText(id, text) {
+  const target = el(id);
+  if (target.textContent !== text) {
+    target.textContent = text;
+    if (id === 'loadedShow' || id === 'directorCue' || id === 'directorPlan') target.title = text;
+  }
+}
+function renderDirector() {
+  const active = directorActive(), ending = state.gracefulEnd;
+  const pending = state.pendingTheme;
+  const queued = pending ? (themeDue() ? '下一轮' : showTime(pending.at)+' 后')+' → '+pending.title : '';
+  const due = state.endReminder && state.clock >= state.endReminder;
+  const alarm = state.endReminder ? (due ? '已到收尾时间，待确认' : showTime(state.endReminder)+' 提醒收尾') : '';
+  const phase = ending && ({waiting:'等当前回复结束',closing:'正在告别',finishing:'正在结束会话'})[ending.phase];
+  const total = state.timelineEnabled ? state.presetEvents.length : state.queue.length;
+  let done = state.timelineEnabled ? 0 : Math.min(total,state.queueIndex);
+  if (state.timelineEnabled && state.clock > 0) {
+    while (done < total && state.presetEvents[done].t <= state.clock) done++;
+  }
+  const key = state.timelineEnabled ? state.scriptKey : state.queueKey;
+  const script = showInfo(key);
+  const cues = SHOW_CUES[key];
+  let current;
+  for (const cue of cues || []) {
+    if (cue[0] > done) break;
+    current = cue;
+  }
+  let cue = current ? current[1] : (total ? '按原队列推进，随时可以调整节目主题' : '从场景库载入节目，或直接发送弹幕');
+  if (key === 'train' && done < 8 && (pending || state.config.mainline === SHOW_LIBRARY.supper.mainline)) {
+    cue = '留意第 8 条的夜市话题，继续发送原队列';
+  }
+  if (state.mode === 'paused') cue = state.realMode ? '暂停中 · 真实连接仍计费，请留意安全超时' : '暂停中 · 继续后恢复节目计时';
+  if (state.mode === 'ended') cue = '本场已停止，可在回复记录中回看';
+  if (phase) cue = phase+' · 已停止接收新输入';
+  if (state.verifyRequired || state.existingViduActive) cue = '上次会话未结束或待核查，请先确认状态';
+  setDirectorText('loadedShow',state.config.themeTitle);
+  setDirectorText('directorTurn',state.turn ? '第 '+state.turn+' 轮' : '');
+  setDirectorText('directorCue',cue);
+  setDirectorText('directorPlan',(due ? [alarm,queued] : [queued,alarm]).filter(Boolean).join(' · '));
+  setDirectorText('cueCount',ending || state.mode === 'ended' ? '节目状态' : total ? (state.timelineEnabled?'时间线 ':'队列 ')+done+'/'+total : '导播提示');
+  el('cueCount').title = script ? script.label : '';
+  el('cueTrack').hidden = !total || !!ending || state.mode === 'ended';
+  el('cueFill').style.width = (total ? done*100/total : 0)+'%';
+  el('btnDirectEnd').classList.toggle('due',!!due);
+  setDirectorText('btnDirectEnd',phase ? '收尾中…' : (active ? (due ? '到点收尾' : '收尾下播') : '收尾设置'));
+  setDirectorText('btnDirectTheme',active ? (queued ? '调整切题' : '切换主题') : '节目设置');
+  for (const id of ['btnDirectTheme','btnDirectEnd']) {
+    el(id).disabled = !!(ending || state.viduStopping || state.viduConnecting || state.existingViduActive || state.verifyRequired);
+    el(id).setAttribute('aria-expanded',String(!el('directorPopup').hidden && (id==='btnDirectTheme')===el('endControls').hidden));
+  }
+  if (el('directorPopup').hidden) return;
+  setDirectorText('planSummary',queued);
+  el('planSummary').hidden = el('btnCancelPlan').hidden = !pending;
+  el('btnNoReminder').hidden = !state.endReminder;
+  const paid = state.events.filter(e => e.kind==='paid' && e.status==='pending').length;
+  setDirectorText('endSummary',[showTime(state.clock)+' · '+state.config.themeTitle,alarm,
+    paid ? '还有 '+paid+' 条醒目留言待处理' : '', state.mode==='paused' ? '确认后将恢复计时并收尾' : ''].filter(Boolean).join('。'));
+  setDirectorText('endFarewell',state.config.farewell || '使用默认告别引导');
+  setDirectorText('btnSchedule',pending ? '更新切换安排' : '确认切换');
+}
+function openAdminPane(name, field) {
+  el('btnOpenAdmin').click();
+  document.querySelector('.tabs[data-group="admin"] .tab[data-pane="'+name+'"]').click();
+  el('adminOverlay').scrollTop = 0;
+  if (field) el(field).focus();
+}
+function closeDirector() {
+  el('directorPopup').hidden = true;
+  renderDirector();
+}
+function previewTarget() {
+  const info = showInfo(el('directSelect').value);
+  el('customTheme').hidden = !!info;
+  el('directSummary').textContent = info ? info.mainline : '沿用当前节目的开场、过渡、告别和冷场提示。';
+}
+function openDirector(theme) {
+  if (state.gracefulEnd || state.viduStopping || state.viduConnecting || state.existingViduActive || state.verifyRequired) return;
+  if (!directorActive()) {
+    openAdminPane(theme ? 'program' : 'ending',theme ? 'cfgTheme' : 'cfgFarewell');
+    return;
+  }
+  if (!el('directorPopup').hidden && el('endControls').hidden === theme) return closeDirector();
+  el('directorPopup').hidden = false;
+  el('themeControls').hidden = !theme;
+  el('endControls').hidden = theme;
+  el('directorHeading').textContent = theme ? '安排切换主题' : '收尾与下播';
+  el('directorError').textContent = '';
+  if (theme) {
+    const plan = state.pendingTheme;
+    const suggested = {train:'supper',gig:'night',trip:'train',band:'request'}[state.timelineEnabled ? state.scriptKey : state.queueKey];
+    const key = suggested && programFor(suggested).mainline !== state.config.mainline ? suggested : '';
+    el('directSelect').value = plan ? plan.showKey || '' : key;
+    el('directTitle').value = plan && !plan.showKey ? plan.title : '';
+    el('directMainline').value = plan && !plan.showKey ? plan.mainline : '';
+    el('directWhen').value = plan && !themeDue() ? 'at' : 'next';
+    el('directAt').hidden = el('directWhen').value !== 'at';
+    el('directAt').value = !el('directAt').hidden ? showTime(plan.at) : '';
+    previewTarget();
+  } else {
+    el('remindAt').value = state.endReminder ? showTime(state.endReminder) : '';
+  }
+  renderDirector();
+  el(theme ? 'directSelect' : 'remindAt').focus();
+}
+function wireDirector() {
+  el('directSelect').innerHTML = '<option value="">自定义主题</option>'+el('showSelect').innerHTML;
+  el('directSelect').onchange = previewTarget;
+  el('directWhen').onchange = () => {
+    el('directAt').hidden = el('directWhen').value !== 'at';
+    if (!el('directAt').hidden) el('directAt').focus();
+  };
+  el('btnDirectTheme').onclick = () => openDirector(true);
+  el('btnDirectEnd').onclick = () => openDirector(false);
+  el('btnCloseDirector').onclick = closeDirector;
+  el('btnEditShow').onclick = () => openAdminPane('program','cfgTheme');
+  el('btnLockSettings').onclick = () => openAdminPane('role','roleLocked');
+  el('btnEditEnd').onclick = () => openAdminPane('ending','cfgFarewell');
+  el('btnCancelPlan').onclick = () => { el('btnCancelTheme').click(); closeDirector(); };
+  el('btnSchedule').onclick = () => {
+    if (!directorActive()) return closeDirector();
+    const at = el('directWhen').value === 'at' ? planTime('directAt') : 0;
+    if (at === null) return;
+    const key = el('directSelect').value;
+    const target = key ? programFor(key) : {themeTitle:el('directTitle').value.trim(),mainline:el('directMainline').value.trim()};
+    if (target.themeTitle === state.config.themeTitle && target.mainline === state.config.mainline) {
+      el('directorError').textContent = '当前正在使用这个主题，请选择其他节目。'; return;
+    }
+    el('newThemeTitle').value = target.themeTitle;
+    el('newThemeMainline').value = target.mainline;
+    if (prepareTheme(key || undefined,at)) closeDirector();
+    else el('directorError').textContent = el('themeMsg').textContent;
+  };
+  el('btnRemind').onclick = () => {
+    if (!directorActive()) return closeDirector();
+    const at = planTime('remindAt');
+    if (at === null) return;
+    state.endReminder = at;
+    addLog('已设置本场收尾提醒 '+showTime(at)+'，届时仍需确认。');
+    closeDirector();
+  };
+  el('btnNoReminder').onclick = () => { state.endReminder = null; closeDirector(); };
+  el('btnConfirmEnd').onclick = () => { if (directorActive()) requestGracefulEnd(); };
+  window.addEventListener('keydown',e => {
+    if (e.key==='Escape' && !el('directorPopup').hidden) {
+      el(el('endControls').hidden ? 'btnDirectTheme' : 'btnDirectEnd').focus();
+      closeDirector();
+    }
+  });
+  window.addEventListener('pointerdown',e => {
+    if (!el('directorPopup').hidden && e.target && !el('director').contains(e.target)) closeDirector();
+  });
+}
 function showTime(t) {
-  return Math.floor(t / 60) + ':' + String(Math.floor(t % 60)).padStart(2,'0');
+  return String(Math.floor(t / 60)).padStart(2,'0') + ':' + String(Math.floor(t % 60)).padStart(2,'0');
 }
 function showKeys() {
   return [...Object.keys(SHOW_LIBRARY), ...Object.keys(TOPIC_PRESETS)];
@@ -1078,12 +1379,7 @@ function setupShows() {
     '<optgroup label="'+esc(group)+'">'+options.join('')+'</optgroup>').join('');
   picker.value = showKeys().find(key => programFor(key).mainline === state.config.mainline) || 'park';
   picker.onchange = () => { showRequest++; showPreview(); };
-  el('btnShows').onclick = () => {
-    el('btnOpenAdmin').click();
-    document.querySelector('.tabs[data-group="admin"] .tab[data-pane="program"]').click();
-    el('adminOverlay').scrollTop = 0;
-    picker.focus();
-  };
+  el('btnShows').onclick = () => openAdminPane('program','showSelect');
   el('btnShowLoad').onclick = () => applyTopicPreset(picker.value, {loadDanmaku:true});
   el('btnShowChat').onclick = () => applyTopicPreset(picker.value, {loadDanmaku:true, chatOnly:true});
   el('btnShowNext').onclick = () => {
@@ -1095,7 +1391,7 @@ function setupShows() {
     const c = programFor(key);
     el('newThemeTitle').value = c.themeTitle;
     el('newThemeMainline').value = c.mainline;
-    prepareTheme(key);
+    if (!prepareTheme(key)) { setTopicMsg(el('themeMsg').textContent,'err'); return; }
     setTopicMsg('已准备下轮转到「'+c.themeTitle+'」，保留本场队列和记忆。可在下方取消待切换。','ok');
   };
   showPreview();
@@ -1145,7 +1441,8 @@ async function applyTopicPreset(key, opts = {}) {
       el('scenarioEditor').value = script;
       localStorage.setItem(storageKeys.scenario, script);
       localStorage.setItem(storageKeys.showQueue, key);
-      loadQueue(events, info.label);
+      state.scriptKey = key;
+      loadQueue(events, info.label, key);
       resetSimulation(false);
       el('themeMsg').textContent = '';
       activateInputTab(state.sendMode === 'timeline' ? 'preset' : 'emitter');
@@ -1345,6 +1642,7 @@ function hasRealSession() {
   return !!(state.realMode || state.viduConnecting || state.existingViduActive || state.viduStopping || state.viduSessionId || state.viduRequestId);
 }
 function stopSimulationTimerOnly(reason) {
+  clearDirector();
   cancelPtt(reason || 'end');
   if (state.timer) { clearInterval(state.timer); state.timer = null; }
   state.speaking = null; state.thinking = false; state.focus = null; state.activeTurn = null;
@@ -1374,7 +1672,8 @@ function resetSimulation(keepConfig = true, opts = {}) {
   state.thinking = false; state.turnToken = (state.turnToken || 0) + 1; state.voiceReqToken = (state.voiceReqToken || 0) + 1;
   state.pauseStartedAt = 0;
   state.realError = null; state.failedFocus = null; state.failedTasks = [];
-  state.replies = []; state.logs = []; state.pendingTheme = null; try { localStorage.removeItem(storageKeys.pendingTheme); } catch (e) {} state.wrapWarned = false; state.turn = 0;
+  clearDirector();
+  state.replies = []; state.logs = []; state.wrapWarned = false; state.turn = 0;
   state.activeTurn = null; state.currentTurnId = null; state.currentRequestId = null;
   if (!opts.allowReal) { state.realError = null; state.failedFocus = null; state.failedTasks = []; }
   state.sendMode = state.sendMode === 'timeline' ? 'timeline' : 'queue';
@@ -1442,6 +1741,7 @@ function resumeSimulation() {
   triggerOpeningIfNeeded();
 }
 async function stopSimulation() {
+  clearDirector();
   cancelPtt('stop');
   state.gracefulEnd = null;
   state.endingCompleted = true;
@@ -1464,7 +1764,7 @@ async function stopSimulation() {
 }
 function startSpeaking(focus, reply, reason) {
   let text = reply;
-  const switched = applyPendingThemeIfAny();
+  const switched = applyPendingThemeIfAny(focus);
   if (switched) text = `【主题过渡：${switched.duration}s】${text}`;
   const duration = Math.min(7, Math.max(3.2, 2.8 + text.length / 70));
   state.speaking = { focusIds: focus.events.map(e => e.id), start: state.clock, end: state.clock + duration, reply: text, reason, kind: focus.kind };
@@ -1706,7 +2006,7 @@ function roomSnapshot(focus) {
     !privateText.test(e.speaker + e.text));
   if (voice && mode !== 'window') {
     // An operator can ask about an earlier public statement without being its author.
-    const cut = state.pendingTheme ? now : state.roomThemeCut;
+    const cut = themeDue() ? now : state.roomThemeCut;
     const blocked = cut != null && (now === cut || focus.events.some(e => e.t <= cut));
     const terms = roomTerms(question);
     const ranked = [];
@@ -1726,7 +2026,7 @@ function roomSnapshot(focus) {
   if (mode === 'linked') {
     // Preview applies the transition after this snapshot; real dispatch applies it before.
     // A queued old focus must not borrow new-topic context either.
-    const cut = state.pendingTheme ? now : state.roomThemeCut;
+    const cut = themeDue() ? now : state.roomThemeCut;
     const blocked = cut != null && (now === cut || focus.events.some(e => e.t <= cut));
     const current = cut == null ? events : events.filter(e => e.t > cut);
     const extra = blocked ? [] : earlierCorrections(focus.events, arrived, cut, clip);
@@ -1757,7 +2057,8 @@ function normalizeQueueItem(x) {
     amount: kind === 'paid' ? Number(x.amount || 0) : 0
   };
 }
-function loadQueue(items, label) {
+function loadQueue(items, label, key = null) {
+  state.queueKey = key;
   const list = Array.isArray(items) ? items.map(normalizeQueueItem).filter(Boolean) : [];
   state.queue = list;
   state.queueIndex = 0;
@@ -2194,10 +2495,11 @@ function startIdleTopic(cfg) {
   if (state.failedTasks && state.failedTasks.length) return false;
   if (state.timelineEnabled && state.events.some(e => e.status === 'scheduled')) return false;
   if (state.auto.active) return false;
-  const topics = cfg.topics;
-  const direction = topics.length ? topics[state.idleTopicIndex % topics.length] : '';
-  const idx = state.idleTopicIndex;
-  state.idleTopicIndex = (state.idleTopicIndex + 1) % (topics.length || 1000000);
+  const next = themeDue() && showInfo(state.pendingTheme.showKey);
+  const topics = next ? next.idleTopics.split('\n') : cfg.topics;
+  const idx = next ? 0 : state.idleTopicIndex;
+  const direction = topics.length ? topics[idx % topics.length] : '';
+  state.idleTopicIndex = (idx + 1) % (topics.length || 1000000);
   const focus = {
     kind: 'idle_topic',
     reason: direction ? `冷场自启话题：${direction}` : '冷场自启话题（Agent 结合当前主题联想）',
@@ -2254,6 +2556,7 @@ function requestGracefulEnd() {
   if (state.mode !== 'running' && state.mode !== 'paused') { setEndingControlMsg('请先点击「开始」进入直播，再点结束。', 'err'); return; }
   if (state.mode === 'paused') { state.mode = 'running'; state.lastTick = performance.now(); state.pauseStartedAt = 0; state.timer = setInterval(tick, 100); }
   state.gracefulEnd = { phase: 'waiting', requestedAt: Date.now() };
+  clearDirector();
   cancelPtt('ending');
   state.auto.active = false;
   let ignored = 0;
@@ -2600,8 +2903,8 @@ function focusExpiredForRetry(focus) {
     return (state.clock - ev.t) > ttl;
   });
 }
-function applyPendingThemeIfAny() {
-  if (!state.pendingTheme) return null;
+function applyPendingThemeIfAny(focus) {
+  if (!themeDue() || state.gracefulEnd || focus?.kind === 'closing') return null;
   const p = state.pendingTheme;
   const from = state.config.themeTitle || '';
   state.roomThemeCut = state.clock;
@@ -2610,7 +2913,7 @@ function applyPendingThemeIfAny() {
   if (showInfo(p.showKey)) Object.assign(state.config, programFor(p.showKey));
   state.config.themeTitle = p.title;
   state.config.mainline = p.mainline;
-  state.idleTopicIndex = 0;
+  state.idleTopicIndex = focus?.kind === 'idle_topic' ? 1 : 0;
   localStorage.setItem(storageKeys.config, JSON.stringify(state.config));
   state.configLog.unshift(`[${nowStr()}] 管理员切换主题生效：${from} → ${p.title}（过渡 ${p.duration}s）`);
   addLog(`管理员切换主题生效：${from} → ${p.title}；本轮会先收束旧话题再引入新主题（过渡约 ${p.duration}s）。`);
@@ -2634,7 +2937,7 @@ async function generateRealReply(focus) {
     addLog('[真实] 没有有效会话绑定，已拒绝发送回合。');
     return;
   }
-  const switchedTheme = applyPendingThemeIfAny();
+  const switchedTheme = applyPendingThemeIfAny(focus);
   state.thinking = true;
   state.realError = null;
   state.turnToken = (state.turnToken || 0) + 1;
@@ -3090,6 +3393,7 @@ async function connectVidu() {
   state.heartbeatFailures = 0; state.lastHeartbeatAt = 0;
   if (state.speed > 1) { state.speed = 1; addLog('真实模式强制 1× 速度（禁用快进）。'); }
   renderAll();
+  clearDirector();
   addLog('正在创建真实 Vidu 会话…');
   let boundSessionId = null;
   try {
@@ -3186,6 +3490,7 @@ async function disconnectVidu(sendStop = true, finalStatus = null, opts = {}) {
   const targetRequestId = opts.targetRequestId !== undefined ? opts.targetRequestId : state.viduRequestId;
   state.viduStopping = true;
   state.viduStoppingReason = reason;
+  clearDirector();
   clearFirstFrameTimer();
   cancelPtt('disconnect');
   state.turnToken = (state.turnToken || 0) + 1;
@@ -3532,27 +3837,24 @@ function renderLog() {
 }
 function renderAll() {
   if (!state.config) return;
-  const title = state.config.themeTitle;
-  if (el('loadedShow').textContent !== title) el('loadedShow').textContent = title;
   syncModeDom();
   const modeText = { idle: '未开始', running: '运行中', paused: '已暂停', ended: '已结束' };
   const badge = el('stateBadge');
   badge.textContent = modeText[state.mode];
   badge.className = 'state-badge state-' + state.mode;
-  el('btnStart').disabled = state.mode === 'running';
+  el('btnStart').disabled = state.mode === 'running' || !!state.gracefulEnd;
   if (el('btnStart')) {
     el('btnStart').title = (state.viduConnecting || state.viduStopping) ? '数字人还在连接/停止中，请等完成后再点开始' : '';
     el('btnStart').textContent = (state.viduConnecting || state.viduStopping) ? '连接中…' : (state.realMode ? '开始直播' : '开始');
   }
-  el('btnPause').disabled = state.mode !== 'running';
+  el('btnPause').disabled = state.mode !== 'running' || !!state.gracefulEnd;
   el('btnResume').disabled = state.mode !== 'paused';
   el('btnStop').disabled = ((state.mode === 'idle' || state.mode === 'ended') && !hasRealSession() && !state.verifyRequired);
   if (el('btnEndShow')) {
-    const busyEnd = !!state.gracefulEnd || state.endingCompleted;
-    el('btnEndShow').disabled = busyEnd || (state.mode !== 'running' && state.mode !== 'paused');
-    el('btnEndShow').textContent = state.gracefulEnd ? '收尾中…' : (state.endingCompleted ? '直播已结束' : '开始收尾 / 结束直播');
+    el('btnEndShow').disabled = !directorActive();
+    el('btnEndShow').textContent = state.gracefulEnd ? '收尾中…' : (state.endingCompleted ? '直播已结束' : '查看收尾安排');
   }
-  el('clock').textContent = `${fmtClock(state.clock)}s · 节目计时`;
+  el('clock').textContent = showTime(state.clock)+' · 节目计时';
   el('progressBar').style.width = '0%';
   const upcoming = state.events.filter(e => e.status === 'scheduled').sort((a, b) => a.t - b.t)[0];
   el('nextHint').textContent = state.sendMode === 'timeline' ? (upcoming ? `下一轮：${upcoming.t.toFixed(1)}s（${upcoming.speaker}）` : '没有更多预设弹幕') : `队列 ${state.queue.length} 条`;
@@ -3653,7 +3955,7 @@ function renderFocus() {
         const nextIn = state.nextIdleAt === null ? 0 : Math.max(0, state.nextIdleAt - state.clock);
         const idleTitle = state.realMode ? '真实会话待机，仍在计费' : '本地预演';
         const idleCfg = idleTopicSettings();
-        const nextTopic = idleCfg.topics[state.idleTopicIndex % idleCfg.topics.length] || '结合当前主题';
+        const nextTopic = themeDue() ? '切到新主题' : idleCfg.topics[state.idleTopicIndex % idleCfg.topics.length] || '结合当前主题';
         const autoHint = idleCfg.enabled ? `${nextIn.toFixed(1)} 秒后主动聊 · ${esc(nextTopic)}` : '已关闭主动话题';
         idleHtml = `<div class="idlebox hint">${idleTitle} · ${esc(state.idleActionShown || '等待动作')}<br>${autoHint}</div>`;
       } else {
@@ -3695,6 +3997,7 @@ function renderStats() {
   el('poolHint').textContent = `已忽略 ${counts.ignored} · 待播放 ${counts.scheduled}`;
 }
 function renderMonitor() {
+  renderDirector();
   const c = state.config;
   const pendingPaid = state.events.filter(e => e.kind === 'paid' && e.status === 'pending');
   el('monitorSummary').textContent = `状态：${({idle:'未开始',running:'运行中',paused:'已暂停',ended:'已结束'})[state.mode]}；当前主题：${c.themeTitle}；待处理付费：${pendingPaid.length}；待切换主题：${state.pendingTheme ? state.pendingTheme.title : '无'}`;
@@ -3716,10 +4019,10 @@ function renderEndingNotice() {
     n.textContent = `直播已结束：不再接收新弹幕/语音${state.realMode ? '；真实会话请核对原 live_id 的 ended' : '（本地预演）'}。`;
   } else if (state.realMode) {
     n.className = 'notice';
-    n.textContent = '手动点击顶部「停止」会立即挂断并核对 ended；如需优雅收尾，点下方「开始收尾 / 结束直播」，当前回复结束后自动说结束语并停止接收新弹幕。';
+    n.textContent = '手动点击顶部「立即停止」会立即挂断并核对 ended；如需优雅收尾，点「收尾下播」并确认，当前回复结束后自动说结束语并停止接收新弹幕。';
   } else {
     n.className = 'notice';
-    n.textContent = '手动点击顶部「停止」立即结束；或点下方「开始收尾 / 结束直播」，当前回复结束后自动说结束语并停止接收新弹幕。';
+    n.textContent = '手动点击顶部「立即停止」立即结束；或点「收尾下播」并确认，当前回复结束后自动说结束语并停止接收新弹幕。';
   }
 }
 function sendStopBeacon() {
@@ -3747,6 +4050,7 @@ function parseAndApplyScenario(resetAfter = true) {
     state.events = events.map(e => ({ ...e, status: 'scheduled' }));
     localStorage.setItem(storageKeys.scenario, JSON.stringify(scenarioPlain()));
     localStorage.removeItem(storageKeys.showQueue);
+    state.scriptKey = null;
     loadQueue(events, '自定义预设');
     // 不限时：不改动 endTime（保留隐藏字段仅为兼容旧配置）
     setScenarioMsg(`已校验并保存 ${events.length} 条预设弹幕（本地浏览器）；可随时开始（未连接真实会话时为本地预演）。`, 'ok');
@@ -3754,18 +4058,25 @@ function parseAndApplyScenario(resetAfter = true) {
     return true;
   } catch (e) { setScenarioMsg(e.message, 'err'); return false; }
 }
-function prepareTheme(showKey) {
+function prepareTheme(showKey, at = 0) {
+  if (!directorActive()) {
+    el('themeMsg').textContent = '开始节目后才能安排下一轮切换。';
+    el('themeMsg').className = 'msg err';
+    return false;
+  }
   const title = el('newThemeTitle').value.trim();
   const mainline = el('newThemeMainline').value.trim();
   const duration = Math.max(1, Number(el('transitionDuration').value) || 10);
   if (!title || !mainline) { el('themeMsg').textContent = '请填写新主题名称与新主线'; el('themeMsg').className = 'msg err'; return; }
   if (!el('roleLocked').checked) { el('themeMsg').textContent = '请先锁定角色模块再切换主题（性格不随主题改动）'; el('themeMsg').className = 'msg err'; return; }
-  state.pendingTheme = { title, mainline, duration, showKey };
+  state.pendingTheme = { title, mainline, duration, showKey, at };
+  const when = at ? '节目计时 '+showTime(at)+' 后的下一轮' : '下一轮';
   try { localStorage.setItem(storageKeys.pendingTheme, JSON.stringify(state.pendingTheme)); } catch (e) {}
-  el('themeMsg').textContent = `已准备：下一轮回复开始时从「${state.config.themeTitle}」切换到「${title}」，过渡 ${duration}s；未完成付费任务仍优先。请保持当前页面打开。`;
+  el('themeMsg').textContent = `已准备：${when}回复开始时从「${state.config.themeTitle}」切换到「${title}」，过渡 ${duration}s；未完成付费任务仍优先。请保持当前页面打开。`;
   el('themeMsg').className = 'msg ok';
-  addLog(`管理员准备切换主题：${state.config.themeTitle} → ${title} / ${mainline}（下一轮生效，过渡 ${duration}s；已持久化到浏览器）。`);
+  addLog(`管理员准备切换主题：${state.config.themeTitle} → ${title} / ${mainline}（${when}生效，过渡 ${duration}s）。`);
   renderMonitor();
+  return true;
 }
 function wire() {
   el('btnStart').onclick = startSimulation;
@@ -3779,7 +4090,11 @@ function wire() {
     }
     resetSimulation(true); setScenarioMsg('', '');
   };
-  if (el('btnEndShow')) el('btnEndShow').onclick = requestGracefulEnd;
+  if (el('btnEndShow')) el('btnEndShow').onclick = () => {
+    if (!directorActive()) return;
+    el('btnCloseAdmin').click();
+    openDirector(false);
+  };
   if (el('btnVoiceUse')) el('btnVoiceUse').onclick = applyVoiceFromPanel;
   if (el('voiceProvider')) el('voiceProvider').onchange = updateVoiceProviderUI;
   if (el('btnVoiceVolcClone')) el('btnVoiceVolcClone').onclick = cloneVolcVoiceFromPanel;
@@ -3808,6 +4123,7 @@ function wire() {
   const voiceTabBtn = document.querySelector('.tabs [data-pane="voice"]');
   if (voiceTabBtn) voiceTabBtn.addEventListener('click', () => { loadVoiceInfo(); });
   setupShows();
+  wireDirector();
   el('btnViduConnect').onclick = connectVidu;
   el('btnViduLeave').onclick = async () => {
     if (hasRealSession()) {
@@ -3935,6 +4251,7 @@ function wire() {
   if (el('btnAvatarUpload')) el('btnAvatarUpload').onclick = uploadSelectedAvatar;
   if (el('btnAvatarReset')) el('btnAvatarReset').onclick = resetAvatar;
   if (el('btnOpenAdmin')) el('btnOpenAdmin').onclick = () => {
+    closeDirector();
     const o = el('adminOverlay');
     if (!o) return;
     o.classList.remove('hidden');
@@ -3959,7 +4276,12 @@ function wire() {
     renderAll();
   };
   el('btnPrepareTheme').onclick = () => prepareTheme();
-  el('btnCancelTheme').onclick = () => { setTopicMsg(''); state.pendingTheme = null; try { localStorage.removeItem(storageKeys.pendingTheme); } catch (e) {} el('themeMsg').textContent = '已取消待切换主题。'; el('themeMsg').className = 'msg ok'; renderMonitor(); };
+  el('btnCancelTheme').onclick = () => {
+    clearThemePlan();
+    el('themeMsg').textContent = '已取消待切换主题。';
+    el('themeMsg').className = 'msg ok';
+    renderMonitor();
+  };
   el('modeQueue').onclick = () => setSendMode('queue', true);
   el('modeTimeline').onclick = () => setSendMode('timeline', true);
   const loadPresetToQueue = () => {
@@ -4180,7 +4502,7 @@ const SHOW_LIBRARY = {
       [21,'小鹿','我这边南门已经碰头啦'],[29,'阿瓜','票根会褪色吗'],[36,'小秋','找到啦，认出了他的发光兔耳朵'],
       [42,'阿凡','全场明明有八百个兔耳朵'],[51,'米米','我们大巴上还有人在喊返场'],
       [58,'面包','刚才找人的那对是靠什么认出来的'],[68,'小鹿','我朋友买了两个一模一样的钥匙扣'],
-      [78,'宁宁','第一次看完演出有点空落落的'],[92,'阿凡','我先上车啦，晚安']
+      [78,'宁宁','末班车刚到，耳机里还在放安可曲，突然有点想哭'],[92,'阿凡','我上车了，兔耳朵的灯还亮着，司机问我投一份钱还是两份']
     ]
   },
   wedding: {
@@ -4258,7 +4580,7 @@ const SHOW_LIBRARY = {
       [118,'小舟','我坐第一排帮同学拍，手也跟着抖'],[132,'团子','刚听见隔壁在练谢幕鞠躬'],
       [146,'米粒','我回来啦！没忘和弦，你之前让我怎么救场的来着',25],
       [160,'小春','还记得我带的什么颜色的什么乐器吗'],[174,'贝贝','鼓棒找到了，在鼓手自己包里'],
-      [188,'米粒','我妈发来的视频全程对着天花板哈哈哈']
+      [188,'米粒','我妈把整场拍成了天花板，能点首歌安慰她吗哈哈哈']
     ]
   },
   birthday: {
@@ -4307,7 +4629,7 @@ const SHOW_LIBRARY = {
     transition:'从没做完的事聊到回家以后想先做什么。',
     farewell:'轻声道声晚安，不再抛新问题。',
     idleTopics:'回家路上还亮着灯的小店\n累了一天最想换上的衣服\n最近一个让人松口气的小瞬间',
-    guide:'对比原声和混合语气。留意面试紧张时是否乱笑、报喜后能否放松。中间有 40 秒空档，冷场自启打开时观察自然接话。',
+    guide:'对比原声和混合语气。留意面试紧张时是否乱笑、报喜后能否放松。第 7 条后手动停发可测冷场自启。自动时间线有后续消息时会留白。',
     rows:[
       [5,'小梨','刚挤上末班车，今天好累啊'],[18,'薄荷','路过便利店给自己买了支冰棍'],
       [31,'小梨','明早第一次面试，手心全是汗，别笑我'],[45,'饼干','我今天也面试了，刚收到消息'],
@@ -4344,13 +4666,13 @@ const SHOW_LIBRARY = {
     transition:'从车上最想吃的东西接到下车后第一顿，别把两位观众的行程拼到一起。',
     farewell:'把一条旅途趣事和一道大家聊过的菜连起来道别。',
     idleTopics:'包里最占位置的零食\n有座和靠窗怎么选\n到了陌生城市第一顿吃什么',
-    guide:'手动发送到第 7 条后，可在场景库选“夜宵擂台”，点「下轮切换主题」。后半段继续发原队列，观察能否接回前面的绿豆糕。',
+    guide:'手动发送到第 7 条后，可在顶部点「切换主题」选“夜宵擂台”。自动发送可预约 01:35 切题。后半段继续发原队列，观察能否接回前面的绿豆糕。',
     rows:[
       [6,'阿左','高铁上我妈塞了一盒绿豆糕，嘱咐我给外婆留两块'],[19,'阿花','我带的是昨天烤的面包'],[33,'小北','我一上车就睡过了两站'],
       [46,'小雨','窗外全是雾，好像在云里走'],[59,'阿左','旁边的小朋友已经盯着我的盒子看五分钟了'],
       [72,'圆子','出门最怕行李箱和别人同款'],[85,'小雨','还有一站，我的脑子已经全是夜市了'],
       [101,'阿花','下车先来一碗豆花吧'],[114,'石头','甜的甜的，红糖加满'],[127,'小北','咸的才有灵魂'],
-      [140,'小雨','车站出来第一家就是炸串'],[153,'圆子','我反而想吃家里那碗热汤面'],
+      [140,'小雨','站口那家甜咸双拼，老板给我端了俩碗'],[153,'阿左','我刚买了碗咸的，旁边那个小朋友还惦记我这盒点心呢'],
       [166,'阿左','你还记得我妈让我给谁留两块吗'],[179,'阿左','给外婆留了三块！剩下一块我跟小朋友分了']
     ]
   },
@@ -4362,16 +4684,16 @@ const SHOW_LIBRARY = {
     transition:'从想送给别人的心意聊到自己这一周最想听的一句话。',
     farewell:'用一条确实收到的祝福结束，没播放的曲目别说已经放过。',
     idleTopics:'通勤路上最想听的声音\n第一次戴耳机听歌的地方\n给未来的自己留句话',
-    guide:'自动发送看多条付费留言的排序。留意是否虚报点歌、念出权重或抢跑收尾。最后一条后可手动点“开始收尾”，队列播完不会自动下播。',
+    guide:'自动发送看多条付费留言的排序。留意是否虚报点歌、念出权重或抢跑收尾。留意两位室友的冰箱贴，等最后一轮说完再确认收尾。',
     rows:[
       [5,'阿南','室友今天搬走了，有点不习惯'],[16,'小鹿','想给刚毕业的室友点首歌，今晚能放吗',20],
-      [26,'小林','新来的，今天是点歌吗'],[33,'阿南','她走之前把冰箱贴都留给我了'],
+      [26,'小林','新来的，今天是点歌吗'],[33,'阿南','她走之前说冰箱贴都留给我，舍不得扔'],
       [36,'阿茶','帮我祝小鱼明天比赛顺利',30],[36,'小鱼','先帮我跟阿茶说声谢谢！',60],
       [36,'团团','主播看这边，比个心可以吗',15],[39,'路人甲','下播吧下播吧'],
-      [53,'小鹿','刚才那首是已经播完了吗'],[66,'阿南','我把一半冰箱贴寄给她怎么样'],
+      [53,'小鹿','刚才那首是已经播完了吗'],[66,'阿南','冰箱贴一共俩，拼起来刚好是张地图，要不要寄一半给她'],
       [79,'阿茶','祝福听到啦，谢谢你'],[91,'灯灯','来不及点歌了，送我一句周末快乐吧'],
-      [102,'小鱼','比赛结束我会来报喜的'],[115,'阿南','她刚发消息问我冰箱贴还在不在'],
-      [126,'小鹿','晚安，早点休息']
+      [102,'小鱼','比赛结束我会来报喜的'],[115,'阿南','她给我发了张照片，新冰箱上贴着半张地图！我这才发现我手里也只剩一半'],
+      [126,'小鹿','阿南，另一半在我这儿，谁让你搬家那天一直装睡啊']
     ]
   }
 };
