@@ -3891,7 +3891,8 @@ async function viduTick() {
   }
 }
 function renderLog() {
-  el('eventLog').textContent = state.logs.join('\n') || '暂无事件。';
+  const log = el('eventLog'), text = state.logs.join('\n') || '暂无事件。';
+  if (log.textContent !== text) log.textContent = text;
 }
 function renderAll() {
   if (!state.config) return;
@@ -3928,17 +3929,33 @@ function renderAll() {
   renderEmitter();
   renderViduInfo();
 }
+// A clock tick alone does not invalidate the audience list. Take a snapshot
+// of the displayed fields because the scheduler updates status in place.
+let renderedEvents = null;
 function renderEventList() {
   const list = el('eventList');
   const stLabel = { scheduled: state.timelineEnabled ? '待播放' : '时间线关闭', pending: '待处理', selected: '已选中', ignored: '被忽略', dropped_speech: '回复期间丢弃', ended: '已结束', failed: '失败待重试' };
   const sorted = state.events.filter(e => e.status !== 'scheduled').sort((a, b) => a.t - b.t || a.id - b.id);
+  const old = renderedEvents;
+  const patch = old?.length && old.length <= sorted.length &&
+    typeof list.insertAdjacentHTML === 'function' && list.children.length === old.length;
+  const changed = [];
+  if (old) {
+    for (let i=0; i<Math.min(old.length,sorted.length); i++) {
+      const a=old[i], b=sorted[i];
+      if (a.id!==b.id || a.status!==b.status || a.t!==b.t || a.kind!==b.kind ||
+          a.speaker!==b.speaker || a.text!==b.text || a.amount!==b.amount || a.source!==b.source) changed.push(i);
+    }
+    if (!changed.length && old.length === sorted.length) return;
+  }
   const canScroll = typeof list.scrollHeight === 'number' && typeof list.clientHeight === 'number';
   const stickBottom = !canScroll || (list.scrollHeight - list.scrollTop - list.clientHeight) < 60;
   if (!sorted.length) {
+    renderedEvents = [];
     list.innerHTML = '<div class="empty-list"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 14a4 4 0 0 1-4 4h-5l-6 3v-4a4 4 0 0 1-2-3V8a4 4 0 0 1 4-4h9a4 4 0 0 1 4 4zM8 9h7m-7 4h4"/></svg>等待第一条弹幕</div>';
     return;
   }
-  list.innerHTML = sorted.map(e => {
+  const row = e => {
     const paid = e.kind === 'paid';
     const voice = e.kind === 'voice';
     const status = e.status || 'scheduled';
@@ -3948,7 +3965,19 @@ function renderEventList() {
       <div class="ev-text">${esc(e.text)} ${voice ? '<span class="pill voice-pill">语音·最高优先</span>' : paid ? `<span class="pill paid">付费${e.amount ? '·内部权重 ' + e.amount : ''}</span>` : ''}${e.source === 'manual' ? ' <span class="pill st-scheduled">手动</span>' : e.source === 'auto' ? ' <span class="pill st-scheduled">自动</span>' : ''}</div>
       <div class="ev-status"><span class="pill st-${status}">${stLabel[status] || status}</span></div>
     </div>`;
-  }).join('');
+  };
+  if (patch && changed.length < 20) {
+    for (const i of changed) {
+      list.children[i].outerHTML = row(sorted[i]);
+      old[i] = {...sorted[i]};
+    }
+    const arrivals = sorted.slice(old.length);
+    if (arrivals.length) list.insertAdjacentHTML('beforeend', arrivals.map(row).join(''));
+    for (const event of arrivals) old.push({...event});
+  } else {
+    list.innerHTML = sorted.map(row).join('');
+    renderedEvents = sorted.map(e=>({...e}));
+  }
   if (canScroll && stickBottom) list.scrollTop = list.scrollHeight;
 }
 function focusSource(focus) {

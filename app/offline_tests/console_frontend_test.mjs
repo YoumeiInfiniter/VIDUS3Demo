@@ -2305,6 +2305,27 @@ test('emitter IA: ASR inside emitter, initial queue empty, preset peer loads que
   assert(p.errors.length === 0, 'no JS errors: ' + p.errors.join('\n'));
 });
 
+test('idle clock ticks leave the audience list intact while edits, status and resets repaint', () => {
+  const p=makePage({}), s=p.state(), list=p.getEl('eventList');
+  let writes=0, html=list.innerHTML;
+  Object.defineProperty(list,'innerHTML',{get:()=>html,set:v=>{writes++;html=v}});
+  const item={id:1,t:1,status:'scheduled',text:'我上车了',speaker:'小雨',kind:'normal'};
+  s.events=[item];
+  p.call('renderEventList');
+  const first=writes;
+  item.status='pending';
+  p.call('renderEventList');
+  eq(writes,first+1);
+  for(let i=0;i<25;i++)p.call('renderAll');
+  eq(writes,first+1);
+  item.status='ignored'; item.text='<已到站>'; item.source='manual';
+  p.call('renderEventList');
+  includes(html,'被忽略'); includes(html,'&lt;已到站&gt;'); includes(html,'手动');
+  s.events=[];
+  p.call('renderEventList');
+  includes(html,'等待第一条弹幕');
+});
+
 test('visible viewer sends counters only, hidden sample is discarded', async () => {
   const p=makePage({fetch:makeRealBackend().fetch});
   await enterRealMode(p);
