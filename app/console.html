@@ -813,10 +813,10 @@
 
 <script>
 const IDLE_MOTIONS = [
-  '视线往旁边稍偏下方扫一眼，上半身微微前倾，再看回镜头',
-  '双肩放松，身体重心轻轻移向一侧，再缓慢回正',
-  '自然呼吸，轻轻偏头，目光从屏幕下方回到镜头',
-  '上身略微坐直，肩膀舒展开，再自然放松坐好'
+  '上半身向镜头前倾，低头看向屏幕左下方，再抬眼看向镜头',
+  '双肩跟着身体重心向右侧轻轻移动，再缓慢回到中间',
+  '挺直腰背，舒展双肩，放松下来重新坐好',
+  '自然偏头，目光向侧面停留片刻，再看回镜头'
 ];
 
 const DEFAULT_CONFIG = {
@@ -2845,6 +2845,12 @@ function reportTurnFrames(turn, last) {
   const tail = performance.now() - stats.last;
   const max = Math.round(Math.max(stats.max, tail));
   stats.max = max;
+  // Best effort only. Do not hold up the next turn or a disconnect.
+  apiFetch('/api/vidu/viewer-frames', {
+    method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({session_id:state.viduSessionId,client_id:state.clientId,turn_id:turn.turnId,
+      callbacks:stats.count,max_ms:max,gaps:stats.gaps + Number(tail >= 500)})
+  }).catch(() => {});
   const audio = last.pacing?.max_gap_s;
   const packets = Number.isFinite(audio) ? ' · 音频最大发包间隔 ' + Math.round(audio * 1000) + ' ms' : '';
   addLog(`[第 ${state.turn} 轮画面] 收到 ${stats.count} 次呈帧回调，最长间隔 ${max} ms，≥500 ms 共 ${stats.gaps + Number(tail >= 500)} 次${packets}。仅反映浏览器回调，不判断人物是否静止。`);
@@ -2887,7 +2893,8 @@ function maybeSendIdleMicroAction() {
   if (!state.idleMicroAt) { state.idleMicroAt = state.clock + microInterval; return; }
   if (state.clock < state.idleMicroAt) return;
   state.idleMicroAt = state.clock + microInterval;
-  const list = IDLE_MOTIONS && IDLE_MOTIONS.length ? IDLE_MOTIONS : ['自然眨眼，轻轻呼吸，身体微微晃动'];
+  const list = state.config.gestureProfile === 'closeup_emotional_female'
+    ? IDLE_MOTIONS : ['放松双肩，目光扫向一旁再回到镜头', '轻轻点头，上身随呼吸自然放松'];
   const index = state.idleMicroActionIdx || 0;
   const action = list[index % list.length];
   state.idleMicroActionIdx = index + 1;

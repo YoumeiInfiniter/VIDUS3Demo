@@ -263,6 +263,11 @@ def _turn(n, mem, rows, search, notes, invalid, inferred):
     by_type = {r["event"]: r for r in rows}
     c, t, end = (by_type.get(name, {}) for name in ("turn_context", "turn", "playback_end"))
     search = _dict(c.get("search")) or search
+    frames = by_type.get("viewer_frames", {})
+    pacing = _dict(end.get("pacing"))
+    waits = [_num(_dict(s).get("starve_wait_s")) for s in _list(pacing.get("segments"))[1:]]
+    wait = max((v for v in waits if v is not None), default=None)
+    tone = _dict(next(iter(_list(t.get("tone_plan"))), {}))
     times = _dict(t.get("timings"))
     report = _dict(end.get("action_report")) or _dict(t.get("action_report"))
     second = _dict(report.get("second"))
@@ -293,6 +298,11 @@ def _turn(n, mem, rows, search, notes, invalid, inferred):
                 emotion=_text(t.get("emotion"), 40),
                 audio=_num(end.get("original_audio_s", t.get("audio_duration_s"))),
                 sentMs=_num(end.get("sent_ms")), elapsed=_num(end.get("elapsed_s")),
+                playback=dict(packetGap=_num(pacing.get("max_gap_s")), wait=wait,
+                              count=_num(frames.get("callbacks")), frameGap=_num(frames.get("max_ms")),
+                              gaps=_num(frames.get("gaps")), segments=_num(t.get("segments")),
+                              tone=_text(tone.get("tone"), 20), method=_text(tone.get("mode"), 16),
+                              tempo=[_num(r.get("factor")) for r in rows if r["event"] == "tts_tempo"][:8]),
                 timings={k:_num(times.get(k)) for k in ("llm_s","tts_s","tts_first_s","total_to_play_s")})
 
 

@@ -280,7 +280,7 @@ class Handler(SimpleHTTPRequestHandler):
             return
         path = self.path.split("?", 1)[0]
         protected = {
-            "/api/settings", "/api/review/note",
+            "/api/settings", "/api/review/note", "/api/vidu/viewer-frames",
             "/api/voice", "/api/turn", "/api/memory/prepare", "/api/vidu/start",
             "/api/vidu/heartbeat", "/api/vidu/interrupt", "/api/vidu/verify",
             "/api/avatar", "/api/avatar/reset",
@@ -288,6 +288,10 @@ class Handler(SimpleHTTPRequestHandler):
             "/api/vidu/control/action", "/api/vidu/control/background", "/api/vidu/control/remove", "/api/vidu/control/reset",
         }
         if path in protected and not self._require_token():
+            return
+        if path == "/api/vidu/viewer-frames":
+            accepted = self.engine.report_viewer_frames(self._read_json())
+            self._send_json({"ok": accepted}, 200 if accepted else 400)
             return
         if path == "/api/review/note":
             try:

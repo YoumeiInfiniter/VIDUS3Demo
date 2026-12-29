@@ -1978,6 +1978,23 @@ class B2BackendTests(EngineTestBase):
         with patch("qwen_tts.subprocess.run", side_effect=OSError):
             self.assertEqual(steady_chat_pcm(line, raw), (raw, 1))
 
+    def test_conflicting_actions_do_not_disable_chat_prosody_or_allow_laughter(self):
+        from types import SimpleNamespace
+        from live_pipeline import _tone_plan
+        part = SimpleNamespace(say="那三袋只是入门。", motion="", report={})
+        ctx = SimpleNamespace(tone_mode="mixed", config=dict(naturalChat=True), first=part, provider="qwen",
+                              focus=dict(kind="normal", events=[dict(text="还有一袋")]))
+        parsed = dict(action_sanitized=True, action_decision="none", emotion="amused", tone="playful", laugh=True)
+        for reason in ("decision_conflict", "multiple_targets"):
+            plan = _tone_plan(ctx, part, parsed, action_source=reason)
+            self.assertEqual(plan, dict(mode="instruction", tone="playful", laugh=False))
+            self.assertEqual(_tone_plan(ctx, part, parsed, action_source=reason, replaced=True)["mode"], "off")
+            for decision in ("cancel", "decline"):
+                self.assertEqual(_tone_plan(ctx, part, dict(parsed, action_decision=decision),
+                                            action_source=reason)["mode"], "off")
+        ctx.focus["events"][0]["text"] = "我现在特别难过"
+        self.assertEqual(_tone_plan(ctx, part, parsed, action_source="cooldown")["reason"], "serious_context")
+
     def test_repeated_gesture_cooldown_preserves_chat_tone_without_repeating_laugh(self):
         line = "那三袋只是入门，第四袋才是正主。"
         reply = dict(say=line, action_decision="execute", gesture="laugh_cover",

@@ -310,7 +310,16 @@ function renderTurn(t){
   }
   const tt=t.timings;
   e.append(grid([['模型耗时',fmt(tt.llm_s,' s')],[tt.tts_first_s==null?'语音合成':'首段合成',fmt(tt.tts_first_s??tt.tts_s,' s')],['至启动发送',fmt(tt.total_to_play_s,' s')],['原音频时长',fmt(t.audio,' s')],['已发送音频',fmt(t.sentMs,' ms')],['实际发送耗时',fmt(t.elapsed,' s')]]));
-  e.append(node('small','发送侧计时包含调度与分段等待，无法推断观众端首声、唇形或卡顿。'));
+  const p=t.playback||{};
+  const ms=x=>x==null?'—':Math.round(x*1000)+' ms';
+  const method=({instruction:'指令',tag:'标签',off:'原声'})[p.method];
+  const tone=({neutral:'自然',curious:'好奇',playful:'调侃',empathetic:'共情',surprised:'惊讶',serious:'认真'})[p.tone];
+  e.append(node('h4','音画连续性'));
+  e.append(grid([['首段语气',!method?'—':p.method==='off'?method:[method,tone].filter(Boolean).join(' · ')],
+    ['合成段数',fmt(p.segments)],['续句最长等候',p.segments===1?'无需拼接':ms(p.wait)],
+    ['最大发包间隔',ms(p.packetGap)],['最长画面间隔',fmt(p.frameGap,' ms')],['画面间隔 ≥ 500 ms',fmt(p.gaps,' 次')]]));
+  if(p.tempo?.length)e.append(node('small','语速微调倍数（按触发顺序） '+p.tempo.map(v=>fmt(v,'×')).join('、')));
+  e.append(node('small','续句等候记录下一段音频未及时合成的时长。画面间隔来自本机前台浏览器呈帧回调，受页面调度影响。缺失显示 —，不能据此判断观众实际听感。'));
 }
 function drawRating(){
   $('ratings').replaceChildren(...labels.map(x=>{

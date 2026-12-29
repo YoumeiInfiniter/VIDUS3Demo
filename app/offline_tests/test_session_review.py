@@ -131,6 +131,26 @@ class ArchiveTests(unittest.TestCase):
 
 
 class DispatchTests(EngineTestBase):
+    def test_frame_report_is_bound_to_session_client_and_last_turn(self):
+        eng, _, _, _, root = self.make(streaming_tts=True)
+        sid = eng.start(request_id="s", client_id="p")["session_id"]
+        eng.turn(focus("小雨", "车到站了"), {}, session_id=sid, turn_id="t", request_id="q")
+        self.assertTrue(wait_until(lambda: eng.playback_state()["last"] is not None))
+        sample = dict(session_id=sid, client_id="p", turn_id="t", callbacks=19, max_ms=559,
+                      gaps=1, extra="不留原文")
+        for bad in [dict(session_id="old"), dict(client_id="other"), dict(turn_id="old"),
+                    dict(callbacks=True), dict(gaps=80), dict(max_ms=-1)]:
+            self.assertFalse(eng.report_viewer_frames(sample | bad))
+        self.assertTrue(eng.report_viewer_frames(sample))
+        self.assertFalse(eng.report_viewer_frames(sample))
+        self.assertTrue(eng.stop("done",session_id=sid)["ended"])
+        archives = root/"rec"/"场次"
+        folder = next(archives.glob("*-"+sid))
+        row, = review.detail(archives,folder.name)["turns"]
+        self.assertEqual(row["playback"]["frameGap"],559)
+        self.assertEqual(row["playback"]["gaps"],1)
+        self.assertNotIn("不留原文",(folder/"events.jsonl").read_text())
+
     def test_candidate_text_is_opt_in_and_never_part_of_llm_or_memory(self):
         for record in [False, True]:
             with self.subTest(record=record):

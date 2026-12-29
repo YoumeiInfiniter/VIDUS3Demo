@@ -2305,6 +2305,20 @@ test('emitter IA: ASR inside emitter, initial queue empty, preset peer loads que
   assert(p.errors.length === 0, 'no JS errors: ' + p.errors.join('\n'));
 });
 
+test('visible viewer sends counters only, hidden sample is discarded', async () => {
+  const p=makePage({fetch:makeRealBackend().fetch});
+  await enterRealMode(p);
+  const frames={count:42,gaps:1,last:p.sandbox.performance.now(),max:562,hidden:true};
+  p.call('reportTurnFrames',{turnId:'old', frames},{});
+  eq(p.fetchCallsFor('/api/vidu/viewer-frames').length,0);
+  frames.hidden=false;
+  p.call('reportTurnFrames',{turnId:'one',frames,reply:'不留原文'},{});
+  const calls=p.fetchCallsFor('/api/vidu/viewer-frames');
+  eq(calls.length,1);
+  eq(JSON.parse(calls[0].body).max_ms,562);
+  assert(!calls[0].body.includes('不留原文'));
+});
+
 test('real closing waits for receiver once, blocks new turns, and still allows emergency leave', async () => {
   for (const emergency of [false, true]) {
     const backend = makeRealBackend();

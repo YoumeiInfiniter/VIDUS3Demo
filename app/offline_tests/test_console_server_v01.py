@@ -92,6 +92,11 @@ class ServerTests(unittest.TestCase):
         console_server.ASR_MAX_UPLOAD_BYTES = self.old_max
         console_server.TRANSCRIBE_FN = self.old_transcribe
 
+    def test_viewer_frame_auth_and_invalid_sample(self):
+        path = "/api/vidu/viewer-frames"
+        self.assertEqual(req(self.base, "POST", path, body={})[0], 401)
+        self.assertEqual(req(self.base, "POST", path, token=self.token, body={})[0], 400)
+
     def test_status_minimal_auth_and_static_privacy(self):
         # token 文件在临时 HOME（环境变量）且 600
         self.assertTrue(console_server.TOKEN_FILE.exists(), "token file written")

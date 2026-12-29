@@ -460,14 +460,15 @@ def _tone_plan(ctx, part, parsed, *, replaced=False, action_source=None):
         return dict(plain, reason="off")
     if ctx.provider != "qwen":
         return dict(plain, reason="provider")
-    # Cooldown suppresses a repeated gesture, not the speaker's emotion.
-    cooldown = action_source == "cooldown" and ctx.config.get("naturalChat") is True
-    if (replaced or (parsed["action_sanitized"] and not cooldown) or parsed["action_decision"] in ("cancel", "decline")
+    # A duplicate gesture or conflicting action fields can suppress a gesture
+    # without changing the words. Never add a laughter tag to such a reply.
+    skipped_gesture = (action_source in ("cooldown", "multiple_targets", "decision_conflict")
+                       and ctx.config.get("naturalChat") is True and mode == "mixed")
+    if (replaced or (parsed["action_sanitized"] and not skipped_gesture) or parsed["action_decision"] in ("cancel", "decline")
             or _declines_action(part.say)):
         return dict(plain, reason="refusal")
-    if tone == "neutral" and mode == "mixed" and ctx.config.get("naturalChat") is True:
-        return {"mode": "instruction", "tone": "neutral", "laugh": False}
-    if tone not in TONE_CUES:
+    conversational = tone == "neutral" and mode == "mixed" and ctx.config.get("naturalChat") is True
+    if not conversational and tone not in TONE_CUES:
         return dict(plain, reason="neutral" if tone == "neutral" else "unknown")
     primary = " ".join(str(e.get("text", "")) for e in ctx.focus.get("events", []) if isinstance(e, dict))
     if clean_spoken_text(primary) != primary.strip():
@@ -477,7 +478,7 @@ def _tone_plan(ctx, part, parsed, *, replaced=False, action_source=None):
     # Mixed delivery chooses a synthesis method per part, never a new motion.
     if mode == "mixed" and tone == "playful" and re.search(r"紧张|怯场|出丑|尴尬|丢脸", primary + " " + part.say):
         return dict(plain, reason="serious_context")
-    laugh = (not cooldown and mode in ("tag_laugh", "mixed") and tone == "playful" and parsed.get("laugh") is True
+    laugh = (not skipped_gesture and mode in ("tag_laugh", "mixed") and tone == "playful" and parsed.get("laugh") is True
              and parsed["emotion"] == "amused" and (not part.motion or "posture" in part.report)
              and part is ctx.first
              and not re.search(r"哈哈|嘿嘿|嘻嘻", part.say))
@@ -1408,6 +1409,27 @@ class LiveEngine:
             data = self._snapshot_locked(private=True)
             data.update({"ok": True, "abandoned": True, "request_id": rid})
             return data
+
+    def report_viewer_frames(self, body: dict) -> bool:
+        """One numeric sample per completed turn. Never extends the client lease."""
+        keys = ("callbacks", "max_ms", "gaps")
+        if not all(type(body.get(k)) is int and 0 <= body[k] <= 3_600_000 for k in keys):
+            return False
+        if body["gaps"] > body["callbacks"] + 1:
+            return False
+        with self._lock:
+            s = self._session
+            if (not s or self._state != "active" or s.session_id != body.get("session_id")
+                    or not s.client_id or s.client_id != body.get("client_id")):
+                return False
+            last = s.last_playback
+            if (not last or not body.get("turn_id") or last.get("turn_id") != body["turn_id"]
+                    or last.get("frames_reported")):
+                return False
+            last["frames_reported"] = True
+        self._log_live(dict(event="viewer_frames", session_id=s.session_id, turn_id=last["turn_id"],
+                            **{k: body[k] for k in keys}))
+        return True
 
     def playback_state(self, *, session_id: str | None = None, client_id: str | None = None) -> dict:
         """给前端提供后端真实播放状态，用于立即识别本轮语音是否已发送完，不依赖估算时长。"""
@@ -3084,7 +3106,7 @@ class LiveEngine:
                 return
             text = thinking_motion_for(session.gesture_profile)
             if closeup and ended is not None and ctx.focus.get("kind") in ("normal", "merged"):
-                motions = ("上半身微微前倾，视线扫过屏幕下方，再看回镜头",
+                motions = ("上半身向镜头前倾，视线扫过屏幕下方，再看回镜头",
                            "一侧肩膀轻轻放松，上身随重心略微偏向一侧，再自然回正",
                            "视线短暂移向左下方，稍微偏头，再看向镜头",
                            "上身稍微坐直，双肩自然放松，目光回到镜头")
