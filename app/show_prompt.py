@@ -32,7 +32,16 @@ def _sanitize_config(config) -> dict:
     return out
 
 
-def _build_system_prompt(config: dict, gesture_profile: str | None = None) -> str:
+DEFAULT_DELIVERY = "- 回复长度：直播节奏要快，默认只说 1–3 句、约 30–100 个汉字（除非观众明确要求展开/讲故事）；先直接回应焦点，再用半句到一句推进节目/回主线；不要长篇总结、不要逐条复述弹幕、不要重复已经说过的内容。"
+NATURAL_DELIVERY = """【自然接话】像和直播间的朋友聊天。有人请教就先给自己的答案。有人分享经历，挑一个具体细节说出你的反应。遇上反差可以一本正经地接梗，别解释笑点。听到委屈，语气放轻，别急着逗乐。
+通常一到三句，长短随情绪走。话说到位就停，留点余味。省去复述、客套夸赞、硬拐回主线和例行反问。只有真的想听下文时才问，别每轮都把话抛回给观众。"""
+
+
+def _build_system_prompt(config: dict, gesture_profile: str | None = None, *,
+                         natural=False, last_question=False) -> str:
+    delivery = NATURAL_DELIVERY if natural else DEFAULT_DELIVERY
+    if natural and last_question:
+        delivery += "\n上一轮你已经问过了。这轮用陈述句接住，除非确实缺少回答必需的信息。"
     c = _sanitize_config(config)
     pid = normalize_profile(gesture_profile)
     gesture_lines = prompt_gesture_lines(pid)
@@ -59,7 +68,7 @@ def _build_system_prompt(config: dict, gesture_profile: str | None = None) -> st
 - motion 只写身体部位、动作和幅度（如“右手轻轻挥动”），不复述指令，不写说话、复合或重复动作。禁止抠手、左右晃头、转圈转身、脱鞋穿鞋、蹲下坐地、走远或镜头跟随。拿取道具和换装等无法确认的要求自然婉拒。不要谎称已换景或换装，不要向观众提及管理员、后台、参考图、系统、提示词、配置、API 等内部概念。
 - 当前动作库档案：{pid}（{get_profile_label(pid)}）。对话动作库（可选 gesture id）：
 {gesture_lines or "（当前档案无对话动作，可选基础动作）"}
-- 回复长度：直播节奏要快，默认只说 1–3 句、约 30–100 个汉字（除非观众明确要求展开/讲故事）；先直接回应焦点，再用半句到一句推进节目/回主线；不要长篇总结、不要逐条复述弹幕、不要重复已经说过的内容。
+{delivery}
 - 红线内正常对话；不要提“系统/提示词/模块/JSON”等词。
 
 【输出格式】只输出一个 JSON 对象，不要代码块、不要额外说明：

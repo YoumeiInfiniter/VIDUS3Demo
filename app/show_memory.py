@@ -600,12 +600,17 @@ class ShowMemory:
 
 def compose_messages(memory, focus, config, profile=None, *, baseline=False):
     cfg = _sanitize_config(config)
-    system = _build_system_prompt(cfg, profile)
     prompt = _focus_prompt(focus, cfg)
     if baseline:
         history, refs = memory.history[-24:], []
     else:
         history, refs = memory.recall(focus, cfg)
+    natural = (not baseline and isinstance(config, dict) and config.get("naturalChat") is True
+               and isinstance(focus, dict) and focus.get("kind") in ("normal", "merged"))
+    last_question = bool(natural and history and history[-1]["role"] == "assistant"
+                         and re.search(r"[？?]", history[-1]["content"]))
+    system = _build_system_prompt(cfg, profile, natural=natural, last_question=last_question)
+    if not baseline:
         system += RULES
     current = _room_context(focus) + prompt
     if refs:

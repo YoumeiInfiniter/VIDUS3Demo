@@ -20,6 +20,29 @@ def feed(memory, first, last):
 
 
 class SelectionTests(unittest.TestCase):
+    def test_natural_reply_uses_previous_spoken_question_only_for_chat(self):
+        m = ShowMemory("train")
+        cfg = config("周末出逃")
+        trial = dict(cfg, naturalChat=True)
+        next_event = focus("小雨", "外婆已经在出站口等我了")
+        m.finish(1, focus("小雨", "还有一站"), cfg, "sent", "谁来接你？")
+        for kind in ("normal", "merged", "voice", "paid", "opening", "closing", "idle_topic"):
+            event = dict(next_event, kind=kind)
+            base, prompt, refs = compose_messages(m, event, cfg)
+            result, prompt2, refs2 = compose_messages(m, event, trial)
+            self.assertEqual((base[1:], prompt, refs), (result[1:], prompt2, refs2))
+            self.assertNotIn("【自然接话】", base[0]["content"])
+            if kind in ("normal", "merged"):
+                self.assertIn("上一轮你已经问过了", result[0]["content"])
+                self.assertNotIn("推进节目/回主线", result[0]["content"])
+            else:
+                self.assertEqual(result, base)
+        m.finish(2, next_event, cfg, "sent", "这趟车可太值了。")
+        m.finish(3, next_event, cfg, "interrupted", "到哪儿了？")
+        system = compose_messages(m, next_event, trial)[0][0]["content"]
+        self.assertIn("【自然接话】", system)
+        self.assertNotIn("上一轮你已经问过了", system)
+
     def test_name_change_preserves_separate_preference_inside_and_outside_window(self):
         m = ShowMemory("A")
         m.finish(1, focus("梨梨", "主播叫我小熊"), {}, "sent", "小熊你好")

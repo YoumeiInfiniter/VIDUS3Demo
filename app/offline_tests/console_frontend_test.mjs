@@ -451,6 +451,7 @@ function makeRealBackend(overrides = {}) {
       return { ok: true, status: 200, json: async () => ({ ok: true, active: false, state: 'ended', status: 'ended', max_session_seconds: maxSeconds, verify_required: false, version: 'v0.1-demo-20261226' }) };
     }
     if (url === '/api/vidu/start') {
+      state.showConfig = body.show_config;
       state.startCalls++;
       state.requestId = body.request_id;
       if (overrides.start) return overrides.start(body, state);
@@ -2164,6 +2165,30 @@ test('voice and gesture panels share timing without overwriting the chosen Qwen 
   p.click('btnResetConfig');
   eq(voice.value,'lead');
   eq(tone.value,'off');
+});
+
+test('expression trial keeps saved voice settings and room capture untouched', async () => {
+  const backend = makeRealBackend();
+  const p = makePage({fetch:backend.fetch, search:'?topic=train&mode=timeline&trial=expression'});
+  await p.flush(12);
+  eq(p.getEl('roomMode').value,'linked');
+  eq(p.getEl('memoryMode').value,'rules');
+  eq(p.getEl('naturalChat').checked,true);
+  eq(!!p.getEl('reviewRoom').checked,false);
+  eq(backend.state.startCalls,0);
+  await enterRealMode(p);
+  eq(p.getEl('naturalChat').disabled,true);
+  eq(backend.state.showConfig.naturalChat,true);
+  eq(backend.state.showConfig.toneMode,'mixed');
+  p.state().events = [{id:1,t:0,speaker:'青',text:'我到站了',kind:'normal',status:'pending'}];
+  await p.call('generateRealReply',p.call('selectFocus'));
+  const cfg = backend.state.turnCalls.at(-1).config;
+  eq(cfg.toneMode,'mixed');
+  eq(cfg.naturalChat,true);
+  eq(p.state().config.toneMode,'off');
+  await p.call('disconnectVidu');
+  eq(p.getEl('naturalChat').checked,false);
+  eq(p.call('deliveryConfig',p.state().config).toneMode,'off');
 });
 
 test('Qwen tone planning stays independent of voice selection and public reply', async () => {

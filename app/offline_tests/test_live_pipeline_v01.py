@@ -1374,6 +1374,26 @@ class B2BackendTests(EngineTestBase):
             self.assertFalse(any(r["frame"]["type"] == 9 for r in v.frames))
             self.assertEqual(eng.snapshot(private=True)["turns"], 0)
 
+    def test_natural_trial_qwen_rate_and_tone_reach_synthesis(self):
+        line = "好家伙，外婆比高铁还快。"
+        reply = dict(say=line, tone="surprised", emotion="surprised")
+        eng, _, llm, fake, _ = self.make(llm=FakeLLM(reply=reply), streaming_tts=True,
+                                         thinking_action=False, tts_fn=None)
+        sid = eng.start(request_id="s", client_id="page")["session_id"]
+        with patch("live_pipeline.VOICE_MANAGER.active_provider", return_value="qwen"), \
+                patch("live_pipeline.DEFAULT_SPEECH_RATE", 1.15), \
+                patch("live_pipeline.synthesize_qwen", side_effect=lambda text, out_dir, *, speech_rate, **kw:
+                      fake(text, out_dir, **kw)) as synth:
+            res = eng.turn(dict(kind="normal", events=[dict(speaker="小雨", text="车还没到，外婆已经在站外了")]),
+                           dict(toneMode="mixed", naturalChat=True), session_id=sid, request_id="req", turn_id="t")
+            self.assertTrue(res["ok"], res)
+            self.assertTrue(wait_until(lambda: eng.snapshot(private=True)["turns"] == 1))
+            self.assertIn("【自然接话】", llm.calls[0][0]["content"])
+            self.assertEqual(res["say"], line)
+            self.assertEqual(synth.call_args.kwargs["speech_rate"], 1.05)
+            self.assertIn("意外", synth.call_args.kwargs["instruction"])
+        self.assertTrue(eng.stop("done", session_id=sid)["ended"])
+
     def _tone_turn(self, mode, reply, *, focus_text="今天聊什么？", streaming=True, provider="qwen"):
         eng, vidu, llm, tts, _ = self.make(llm=FakeLLM(reply=reply), streaming_tts=streaming,
                                           thinking_action=False)

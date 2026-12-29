@@ -35,7 +35,7 @@ from show_prompt import (ACTION_TEXT, LAUGH_INSTRUCTIONS, TONE_INSTRUCTIONS, TWO
 from show_memory import ShowMemory, compose_messages
 from show_vectors import QwenVectors
 from session_review import context_event
-from qwen_tts import DEFAULT_KEY as TTS_KEY, TONE_CUES, clean_spoken_text, synthesize_qwen, tone_input
+from qwen_tts import DEFAULT_KEY as TTS_KEY, DEFAULT_SPEECH_RATE, TONE_CUES, clean_spoken_text, synthesize_qwen, tone_input
 from volc_tts import synthesize_volc
 from voice_manager import VOICE_MANAGER
 from gesture_library import (
@@ -223,7 +223,7 @@ def _sanitize_show_config(config) -> dict:
     if not isinstance(config, dict):
         return {}
     keys = (
-        "memoryMode", "version", "roleLocked", "personality", "style", "redLines", "paidRules",
+        "memoryMode", "naturalChat", "version", "roleLocked", "personality", "style", "redLines", "paidRules",
         "themeTitle", "mainline", "queue", "opening", "transition", "farewell",
         "idleAutoTopic", "idleDelay", "idleTopics", "gestureProfile", "speakingMotion", "actionTiming", "actionReturn", "twoPartActions", "toneMode", "songAvailable",
     )
@@ -423,7 +423,7 @@ def _default_llm_factory(key_file, model):
     return LLMClient(Path(key_file), model=model)
 
 
-def _default_tts(text, out_dir, *, voice, key_file, provider, instruction=None):
+def _default_tts(text, out_dir, *, voice, key_file, provider, instruction=None, natural_chat=False):
     if provider == "volcengine":
         speed = float(os.environ.get("VOLC_TTS_SPEED", "1.15") or 1.15)
         fidelity = str(os.environ.get("VOLC_TTS_FIDELITY_BOOST", "0")).strip().lower() in ("1", "true", "yes", "on")
@@ -432,7 +432,9 @@ def _default_tts(text, out_dir, *, voice, key_file, provider, instruction=None):
             key_file=VOICE_MANAGER.volc_key_file,
             speed=speed, fidelity_boost=fidelity,
         )
-    return synthesize_qwen(text, Path(out_dir), voice=voice, key_file=Path(key_file), instruction=instruction)
+    rate = min(DEFAULT_SPEECH_RATE, 1.05) if natural_chat else DEFAULT_SPEECH_RATE
+    return synthesize_qwen(text, Path(out_dir), voice=voice, key_file=Path(key_file),
+                           instruction=instruction, speech_rate=rate)
 
 
 def _default_voice_id(voice_file):
@@ -3217,7 +3219,8 @@ class LiveEngine:
         if instruction:
             kwargs["instruction"] = instruction
         if self._tts_fn is None:
-            return _default_tts(spoken, self._tts_out_dir, provider=ctx.provider, **kwargs)
+            return _default_tts(spoken, self._tts_out_dir, provider=ctx.provider,
+                                natural_chat=ctx.config.get("naturalChat") is True, **kwargs)
         return self._tts_fn(spoken, self._tts_out_dir, **kwargs)
 
     def _execute_turn(self, ctx: _TurnContext) -> dict:
@@ -3238,6 +3241,8 @@ class LiveEngine:
         ctx.voice = self._voice_id_fn(self._voice_file)
         if ctx.provider == "qwen" and ctx.tone_mode != "off":
             messages[0]["content"] += TONE_INSTRUCTIONS
+            if ctx.config.get("naturalChat") is True:
+                messages[0]["content"] += "本场请每段都选一个贴合台词的 tone。情绪平淡时选 neutral。\n"
             if ctx.tone_mode in ("tag_laugh", "mixed"):
                 messages[0]["content"] += LAUGH_INSTRUCTIONS
         two_part = self._streaming_tts and ctx.config.get("twoPartActions") is True

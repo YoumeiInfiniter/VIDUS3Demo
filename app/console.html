@@ -514,6 +514,9 @@
       <label class="row hint" style="margin-top:8px" title="仅在已获允许的测试场景使用。额外保存派发时最近 15 秒内最多 60 条候选弹幕的昵称、原话，可能含个人信息。默认关闭。">
         <input type="checkbox" autocomplete="off" id="reviewRoom"> 本机复盘保留候选弹幕原文
       </label>
+      <label class="row hint" style="margin-top:8px">
+        <input type="checkbox" autocomplete="off" id="naturalChat"> 自然接话实验 · 减少追问，Qwen 临时使用混合语气和较慢语速
+      </label>
       <div id="focusCard" class="focus-card">
         <div class="focus-label">当前状态</div>
         <div class="focus-title">未开始</div>
@@ -1109,6 +1112,10 @@ function readConfigFromUI() {
   c.wrapWarn = Math.max(0, Number(el('cfgWrapWarn').value) || 0);
   c.songAvailable = false;
   return c;
+}
+// Only override outgoing requests. Keep the saved voice settings across theme changes.
+function deliveryConfig(config) {
+  return el('naturalChat').checked ? {...config, naturalChat:true, toneMode:'mixed'} : config;
 }
 function saveConfig(showMsg = true) {
   const c = readConfigFromUI();
@@ -2980,7 +2987,7 @@ async function generateRealReply(focus) {
       idleIndex: focus.idleIndex,
       theme_transition: switchedTheme ? { from: switchedTheme.from, to: switchedTheme.title, duration: switchedTheme.duration } : undefined
     },
-    config: readConfigFromUI(),
+    config: deliveryConfig(readConfigFromUI()),
     interrupt: focus.kind === 'voice',
     session_id: state.viduSessionId, client_id: state.clientId,
     turn_id: turnId, request_id: requestId, generation: state.viduGeneration
@@ -3161,6 +3168,7 @@ function sessionLimitText() {
 }
 function renderViduInfo() {
   el('memoryMode').disabled = !!(state.viduConnecting || state.realMode || state.viduStopping || state.existingViduActive);
+  el('naturalChat').disabled = el('memoryMode').disabled;
   const badge = el('realModeBadge');
   const connectBtn = el('btnViduConnect');
   const leaveBtn = el('btnViduLeave');
@@ -3417,7 +3425,7 @@ async function connectVidu() {
   addLog('正在创建真实 Vidu 会话…');
   let boundSessionId = null;
   try {
-    const res = await apiFetch('/api/vidu/start', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ request_id: requestId, client_id: state.clientId, gesture_profile: state.config.gestureProfile || 'closeup_emotional_female', show_config: {...state.config, memoryMode} }) });
+    const res = await apiFetch('/api/vidu/start', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ request_id: requestId, client_id: state.clientId, gesture_profile: state.config.gestureProfile || 'closeup_emotional_female', show_config: deliveryConfig({...state.config, memoryMode}) }) });
     const data = await res.json().catch(() => ({}));
     if (connectToken !== state.connectToken) {
       addLog('开场响应到达时连接已被取消，正在按 request_id 清理。');
@@ -3511,6 +3519,7 @@ async function disconnectVidu(sendStop = true, finalStatus = null, opts = {}) {
   state.viduStopping = true;
   state.viduStoppingReason = reason;
   el('reviewRoom').checked = false;
+  el('naturalChat').checked = false;
   clearDirector();
   clearFirstFrameTimer();
   cancelPtt('disconnect');
@@ -4456,7 +4465,13 @@ function init() {
   setScenarioMsg(state.queue.length ? '已恢复场景弹幕与手动队列。' : '手动发送前可从场景库载入，或导入自定义列表。', 'ok');
   const checked = checkExistingVidu();
   loadAvatarInfo();
-  const topic = new URLSearchParams(location.search).get('topic');
+  const qs = new URLSearchParams(location.search);
+  const topic = qs.get('topic');
+  if (qs.get('trial') === 'expression') {
+    el('roomMode').value = 'linked';
+    el('memoryMode').value = 'rules';
+    el('naturalChat').checked = true;
+  }
   if (topic && showInfo(topic)) {
     const initialRequest = showRequest;
     checked.then(() => {
