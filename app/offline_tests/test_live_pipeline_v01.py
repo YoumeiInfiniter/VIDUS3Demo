@@ -1937,6 +1937,80 @@ class B2BackendTests(EngineTestBase):
         self.assertIn("thinking_action_sent", log_txt)
         eng.stop("done", session_id=sid)
 
+    def test_deferred_motion_needs_a_pending_reply_and_cannot_outlive_it(self):
+        eng, vidu, llm, _, _ = self.make(streaming_tts=True, thinking_action=True)
+        sid = eng.start(request_id="wait", client_id="page")["session_id"]
+        session = eng._session
+        session.last_playback = {"ended_mono": eng._clock()}
+        focus = dict(kind="normal", events=[dict(speaker="小雨", text="车还没到，外婆已经站外等了")])
+        timers = []
+        def capture(delay, fn, args, kwargs):
+            timers.append((delay, lambda: fn(*args, **kwargs)))
+            return unittest.mock.Mock()
+        def finish_wait(*_):
+            self.assertTrue(timers)
+            session.last_playback["ended_mono"] -= 2
+            timers[0][1]()
+        llm.on_chat = finish_wait
+        with patch("live_pipeline.threading.Timer", side_effect=capture):
+            res = eng.turn(focus, {}, session_id=sid, request_id="r1", turn_id="t1")
+        self.assertTrue(res["ok"], res)
+        self.assertTrue(wait_until(lambda: eng.snapshot(private=True)["turns"] == 1))
+        self.assertGreater(timers[0][0], 0)
+        session.last_wait_motion = None
+        timers[0][1]()
+        frames = [f["frame"]["payload"]["text_msg"]["content"] for f in vidu.frames
+                  if f["frame"].get("type") == 9 and f["frame"]["payload"]["text_msg"]["msg_id"].startswith("thinking-")]
+        self.assertEqual(len(frames), 1)
+        self.assertIn("前倾", frames[0])
+        self.assertTrue(eng.stop("done", session_id=sid)["ended"])
+
+    def test_steady_chat_pcm_limits_outliers_and_skips_unreliable_samples(self):
+        from qwen_tts import steady_chat_pcm
+        line = "今天到站的时候妈妈已经等在门口了" * 2
+        for secs, low, high in [(5, .9, .99), (8, 1, 1), (12, 1.01, 1.08)]:
+            raw = bytes(48000 * secs)
+            out, factor = steady_chat_pcm(line, raw)
+            self.assertTrue(low <= factor <= high, factor)
+            self.assertAlmostEqual(len(out) * factor / len(raw), 1, delta=.02)
+        for text in ("行", line + "123", line + "…", line + "A"):
+            self.assertEqual(steady_chat_pcm(text, raw), (raw, 1))
+        with patch("qwen_tts.subprocess.run", side_effect=OSError):
+            self.assertEqual(steady_chat_pcm(line, raw), (raw, 1))
+
+    def test_repeated_gesture_cooldown_preserves_chat_tone_without_repeating_laugh(self):
+        line = "那三袋只是入门，第四袋才是正主。"
+        reply = dict(say=line, action_decision="execute", gesture="laugh_cover",
+                     tone="playful", emotion="amused", laugh=True)
+        eng, _, _, tts, _ = self.make(llm=FakeLLM(reply=reply), streaming_tts=True, thinking_action=False)
+        sid = eng.start(request_id="s", client_id="p")["session_id"]
+        eng._session.gesture_last["laugh_cover"] = eng._clock()
+        with patch("live_pipeline.VOICE_MANAGER.active_provider", return_value="qwen"):
+            res = eng.turn(dict(kind="normal", events=[dict(speaker="阿左", text="还有一袋忘拿了")]),
+                           dict(toneMode="mixed", naturalChat=True), session_id=sid, request_id="r", turn_id="t")
+            self.assertTrue(res["ok"], res)
+            self.assertTrue(wait_until(lambda: eng.snapshot(private=True)["turns"] == 1))
+        self.assertEqual(res["action_source"], "cooldown")
+        self.assertIn("笑意", tts.calls[0]["instruction"])
+        self.assertEqual(tts.calls[0]["text"], line)
+        self.assertTrue(eng.stop("done", session_id=sid)["ended"])
+
+    def test_natural_qwen_combines_short_chat_without_changing_original_mode(self):
+        line = "外婆早在站外等了，连车都没有她跑得快。" * 4
+        for trial in (True, False):
+            eng, _, _, tts, _ = self.make(llm=FakeLLM(reply=dict(say=line, tone="neutral")),
+                                          streaming_tts=True, thinking_action=False)
+            sid = eng.start(request_id="s", client_id="page")["session_id"]
+            with patch("live_pipeline.VOICE_MANAGER.active_provider", return_value="qwen"):
+                res = eng.turn(dict(kind="normal", events=[dict(speaker="小雨", text="到站了")]),
+                               dict(toneMode="mixed", naturalChat=trial), session_id=sid, request_id="r", turn_id="t")
+                self.assertTrue(res["ok"], res)
+                self.assertTrue(wait_until(lambda: eng.snapshot(private=True)["turns"] == 1))
+            self.assertEqual(len(tts.calls), 1 if trial else 2)
+            self.assertEqual("语速自然" in (tts.calls[0].get("instruction") or ""), trial)
+            self.assertEqual(res["say"], line)
+            self.assertTrue(eng.stop("done", session_id=sid)["ended"])
+
     def test_thinking_action_skips_within_one_second_after_playback(self):
         root = self.new_root()
         llm = FakeLLM(reply={"say": "一句话。", "action_decision": "none", "action": "none",

@@ -2305,6 +2305,47 @@ test('emitter IA: ASR inside emitter, initial queue empty, preset peer loads que
   assert(p.errors.length === 0, 'no JS errors: ' + p.errors.join('\n'));
 });
 
+test('real closing waits for receiver once, blocks new turns, and still allows emergency leave', async () => {
+  for (const emergency of [false, true]) {
+    const backend = makeRealBackend();
+    const p = makePage({fetch:backend.fetch,search:'?autoopening=0'});
+    await enterRealMode(p);
+    p.click('btnStart');
+    p.click('btnDirectEnd');
+    p.click('btnConfirmEnd');
+    await p.advance(300);
+    const s = p.state();
+    eq(s.speaking.kind,'closing');
+    const id = s.speaking.turnId;
+    p.call('finishRealPlaybackFromBackend', 'old', {status:'sent'});
+    eq(s.gracefulEnd.phase,'closing');
+    p.call('finishRealPlaybackFromBackend', id, {status:'sent'});
+    eq(s.gracefulEnd.phase,'draining');
+    await p.advance(3100);
+    eq(backend.state.stopCalls,0);
+    eq(backend.state.turnCalls.length,1);
+    if (emergency) p.click('btnViduLeave');
+    await p.advance(800);
+    eq(backend.state.stopCalls,1);
+    eq(s.realMode,false);
+    eq(p.errors.length,0);
+  }
+});
+
+test('a distant scheduled comment allows idle motion, an imminent one suppresses it', async () => {
+  const p = makePage({fetch:makeRealBackend().fetch,search:'?mode=timeline&autoopening=0'});
+  await enterRealMode(p);
+  p.click('btnStart');
+  const s = p.state();
+  s.timelineEnabled = true;
+  s.events = [{id:1,t:10,speaker:'小雨',text:'还有一站',kind:'normal',status:'scheduled'}];
+  await p.advance(4600);
+  eq(p.fetchCallsFor('/api/vidu/control/action').length,1);
+  await p.advance(4600);
+  eq(p.fetchCallsFor('/api/vidu/control/action').length,1);
+  eq(p.errors.length,0);
+});
+
 test('real idle sends periodic type9 micro actions to avoid frozen frame', async () => {
   const backend = makeRealBackend({});
   const p = makePage({ fetch: backend.fetch });

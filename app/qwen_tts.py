@@ -64,6 +64,31 @@ def tone_input(text: str, plan: dict, *, first_segment: bool) -> tuple[str, str 
     return text, None
 
 
+def steady_chat_pcm(text: str, pcm: bytes) -> tuple[bytes, float]:
+    """Lightly limit extreme Mandarin pace without shifting pitch or resynthesizing."""
+    line = clean_spoken_text(text)
+    count = len(re.findall(r"[一-鿿]", line))
+    # Spelling, numbers, short interjections and silence-heavy lines are poor proxies.
+    if count < 22 or count < len(line) * .72 or re.search(r"[a-zA-Z0-9…]", line) or not pcm:
+        return pcm, 1.0
+    cps = count * 48000 / len(pcm)
+    if not 2.0 <= cps <= 7.0 or 3.45 <= cps <= 4.55:
+        return pcm, 1.0
+    factor = round(max(.90, min(1.08, (4.55 if cps > 4.55 else 3.45) / cps)), 3)
+    if abs(factor - 1) < .015:
+        return pcm, 1.0
+    try:
+        out = subprocess.run(
+            ["ffmpeg", "-v", "error", "-f", "s16le", "-ar", "24000", "-ac", "1",
+             "-i", "pipe:0", "-af", f"atempo={factor}", "-f", "s16le", "pipe:1"],
+            input=pcm, capture_output=True, timeout=1, check=True).stdout
+    except (OSError, subprocess.SubprocessError):
+        return pcm, 1.0
+    if len(out) % 2 or abs(len(out) * factor - len(pcm)) > len(pcm) * .02:
+        return pcm, 1.0
+    return out, factor
+
+
 def synthesize_qwen(
     text: str,
     out_dir: Path,

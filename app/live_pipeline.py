@@ -35,7 +35,7 @@ from show_prompt import (ACTION_TEXT, LAUGH_INSTRUCTIONS, TONE_INSTRUCTIONS, TWO
 from show_memory import ShowMemory, compose_messages
 from show_vectors import QwenVectors
 from session_review import context_event
-from qwen_tts import DEFAULT_KEY as TTS_KEY, DEFAULT_SPEECH_RATE, TONE_CUES, clean_spoken_text, synthesize_qwen, tone_input
+from qwen_tts import DEFAULT_KEY as TTS_KEY, DEFAULT_SPEECH_RATE, TONE_CUES, clean_spoken_text, steady_chat_pcm, synthesize_qwen, tone_input
 from volc_tts import synthesize_volc
 from voice_manager import VOICE_MANAGER
 from gesture_library import (
@@ -451,7 +451,7 @@ _SERIOUS_CONTEXT = re.compile(
 )
 
 
-def _tone_plan(ctx, part, parsed, *, replaced=False):
+def _tone_plan(ctx, part, parsed, *, replaced=False, action_source=None):
     """Choose only a local cue. Audience text can suppress a cue, never create one."""
     mode = ctx.tone_mode
     tone = parsed.get("tone", "neutral")
@@ -460,9 +460,13 @@ def _tone_plan(ctx, part, parsed, *, replaced=False):
         return dict(plain, reason="off")
     if ctx.provider != "qwen":
         return dict(plain, reason="provider")
-    if (replaced or parsed["action_sanitized"] or parsed["action_decision"] in ("cancel", "decline")
+    # Cooldown suppresses a repeated gesture, not the speaker's emotion.
+    cooldown = action_source == "cooldown" and ctx.config.get("naturalChat") is True
+    if (replaced or (parsed["action_sanitized"] and not cooldown) or parsed["action_decision"] in ("cancel", "decline")
             or _declines_action(part.say)):
         return dict(plain, reason="refusal")
+    if tone == "neutral" and mode == "mixed" and ctx.config.get("naturalChat") is True:
+        return {"mode": "instruction", "tone": "neutral", "laugh": False}
     if tone not in TONE_CUES:
         return dict(plain, reason="neutral" if tone == "neutral" else "unknown")
     primary = " ".join(str(e.get("text", "")) for e in ctx.focus.get("events", []) if isinstance(e, dict))
@@ -473,7 +477,7 @@ def _tone_plan(ctx, part, parsed, *, replaced=False):
     # Mixed delivery chooses a synthesis method per part, never a new motion.
     if mode == "mixed" and tone == "playful" and re.search(r"紧张|怯场|出丑|尴尬|丢脸", primary + " " + part.say):
         return dict(plain, reason="serious_context")
-    laugh = (mode in ("tag_laugh", "mixed") and tone == "playful" and parsed.get("laugh") is True
+    laugh = (not cooldown and mode in ("tag_laugh", "mixed") and tone == "playful" and parsed.get("laugh") is True
              and parsed["emotion"] == "amused" and (not part.motion or "posture" in part.report)
              and part is ctx.first
              and not re.search(r"哈哈|嘿嘿|嘻嘻", part.say))
@@ -569,6 +573,8 @@ class _Session:
         self.interrupted_turn_ids: set[str] = set()
         self.playback = None
         self.last_playback = None
+        self.wait_motion_index = 0
+        self.last_wait_motion = None
         self.memory = ShowMemory(session_id)
         self.history = self.memory.history
         self.turn_seq = 0
@@ -1508,7 +1514,8 @@ class LiveEngine:
         return session.send_lock
 
     def _send_session_json(self, session: _Session, builder, *, expected_generation: int | None = None,
-                           reply_ctx: _TurnContext | None = None) -> tuple[bool, str, bool]:
+                           reply_ctx: _TurnContext | None = None,
+                           waiting_ctx: _TurnContext | None = None) -> tuple[bool, str, bool]:
         """在锁内校验会话+代际后发送；失败返回 (sent, error, stale)。"""
         with self._lock:
             if self._session is not session or self._state != "active":
@@ -1529,6 +1536,9 @@ class LiveEngine:
                     return False, "stale_session", True
                 if expected_generation is not None and session.epoch != expected_generation:
                     return False, "stale_generation", True
+                # A delayed thinking cue must never follow the actual reply.
+                if waiting_ctx is not None and not self._still_waiting_locked(waiting_ctx):
+                    return False, "wait_ended", True
                 # 同一代内也可能被下一轮替换，须在拿到发送锁后再检查。
                 if reply_ctx is not None:
                     if not self._ctx_valid_locked(reply_ctx):
@@ -3043,37 +3053,58 @@ class LiveEngine:
                     else:
                         self._resolve_ctx_locked(session, nctx, "stale_queued", waiter=nwaiter)
 
-    def _send_thinking_action(self, ctx: _TurnContext) -> None:
+    def _still_waiting_locked(self, ctx):
+        return (self._ctx_valid_locked(ctx) and ctx.session.active_ctx is ctx
+                and ctx.session.playback is None and ctx.stage in ("pre_llm", "llm", "llm_retry", "stream_tts", "tts"))
+
+    def _send_thinking_action(self, ctx: _TurnContext, *, deferred=False) -> None:
         """LLM/TTS 等待期间先发一个轻微思考动作，避免 Vidu 画面完全静止。"""
         session = ctx.session
         with self._lock:
-            if not self._ctx_valid_locked(ctx):
+            if not self._still_waiting_locked(ctx):
                 return
-            if session.playback is not None:
-                return
+            now = self._clock()
             last = session.last_playback or {}
-            ended = last.get("ended_mono") if isinstance(last, dict) else None
-            if ended is not None and self._clock() - ended < 1.0:
+            ended = last.get("ended_mono")
+            closeup = session.gesture_profile == "closeup_emotional_female"
+            if ended is not None and now - ended < 1.0:
                 self._log_live({
                     "event": "thinking_action_skipped", "session_id": session.session_id,
                     "live_id": session.live_id, "turn_id": ctx.turn_id,
-                    "reason": "recent_playback",
-                    "since_last_playback_s": round(max(0.0, self._clock() - ended), 3),
+                    "reason": "recent_playback", "since_last_playback_s": round(max(0.0, now-ended), 3),
                 })
+                if not deferred and closeup and ctx.focus.get("kind") in ("normal", "merged"):
+                    # Give the previous line time to leave the receiver. Fast replies need no cue.
+                    timer = threading.Timer(1.25 - (now-ended), self._send_thinking_action,
+                                            args=(ctx,), kwargs={"deferred": True})
+                    timer.daemon = True
+                    timer.start()
                 return
-        text = thinking_motion_for(getattr(session, "gesture_profile", None))
+            if deferred and session.last_wait_motion is not None and now - session.last_wait_motion < 7:
+                return
+            text = thinking_motion_for(session.gesture_profile)
+            if closeup and ended is not None and ctx.focus.get("kind") in ("normal", "merged"):
+                motions = ("上半身微微前倾，视线扫过屏幕下方，再看回镜头",
+                           "一侧肩膀轻轻放松，上身随重心略微偏向一侧，再自然回正",
+                           "视线短暂移向左下方，稍微偏头，再看向镜头",
+                           "上身稍微坐直，双肩自然放松，目光回到镜头")
+                text = motions[session.wait_motion_index % len(motions)]
+                session.wait_motion_index += 1
+            session.last_wait_motion = now
         sent, err, stale = self._send_session_json(
             session,
             lambda live_id, conn_id, seq: {
                 "type": 9, "live_id": live_id, "conn_id": conn_id, "seq_id": seq,
                 "payload": {"text_msg": {"msg_id": f"thinking-{uuid.uuid4().hex[:12]}", "content": text, "timestamp": int(time.time() * 1000)}},
             },
-            expected_generation=ctx.generation,
+            expected_generation=ctx.generation, waiting_ctx=ctx,
         )
+        if stale:
+            return
         self._log_live({
             "event": "thinking_action_sent" if sent else "thinking_action_failed",
             "session_id": session.session_id, "live_id": session.live_id,
-            "turn_id": ctx.turn_id, "action": text, "error": None if sent else err,
+            "turn_id": ctx.turn_id, "action": text, "deferred": deferred, "error": None if sent else err,
         })
 
     def _reply_action(self, ctx: _TurnContext, parsed: dict, say: str, *, paired=False) -> tuple[str, str]:
@@ -3212,9 +3243,22 @@ class LiveEngine:
             return next_due
         return None
 
+    def _read_reply_pcm(self, ctx, text, info):
+        pcm = Path(info["pcm_path"]).read_bytes()
+        if ctx.provider == "qwen" and ctx.config.get("naturalChat") is True and self._tts_fn is None:
+            adjusted, factor = steady_chat_pcm(text, pcm)
+            if factor != 1:
+                self._log_live(dict(event="tts_tempo", session_id=ctx.session.session_id,
+                                    live_id=ctx.session.live_id, turn_id=ctx.turn_id,
+                                    factor=factor, source_bytes=len(pcm), sent_candidate_bytes=len(adjusted)))
+            return adjusted
+        return pcm
+
     def _synthesize_segment(self, ctx, text, part, *, first_segment):
         # Render after splitting. Never write the synthesis copy back to ctx.say.
         spoken, instruction = tone_input(text, part.tone, first_segment=first_segment)
+        if ctx.config.get("naturalChat") is True and ctx.provider == "qwen" and part.tone["mode"] == "instruction":
+            instruction = (instruction or "") + "像平时和朋友聊天，语速自然匀称，重音落在关键词上，不拖字，不抢拍。"
         kwargs = {"voice": ctx.voice, "key_file": self._tts_key}
         if instruction:
             kwargs["instruction"] = instruction
@@ -3230,7 +3274,7 @@ class LiveEngine:
         ctx.stage = "pre_llm"
         if not self._ctx_valid(ctx):
             return self._canceled_result(ctx)
-        if self._thinking_action:
+        if self._thinking_action and kind != "closing":
             self._send_thinking_action(ctx)
         messages, ctx.user_prompt, refs = compose_messages(
             session.memory, focus, ctx.config, getattr(session, "gesture_profile", None))
@@ -3359,7 +3403,7 @@ class LiveEngine:
         ctx.say = say
         if paired:
             ctx.second, ctx.skip_second = self._plan_second(ctx, action_text, parsed["followup"])
-        ctx.first.tone = _tone_plan(ctx, ctx.first, parsed, replaced=replaced)
+        ctx.first.tone = _tone_plan(ctx, ctx.first, parsed, replaced=replaced, action_source=action_source)
         if ctx.second:
             ctx.second.tone = _tone_plan(ctx, ctx.second, parsed["followup"])
         action_text = ctx.first.motion
@@ -3391,7 +3435,7 @@ class LiveEngine:
         tts_s = self._clock() - tts_t0
         if not self._ctx_valid(ctx):
             return self._canceled_result(ctx)
-        pcm = Path(tts_info["pcm_path"]).read_bytes()
+        pcm = self._read_reply_pcm(ctx, say, tts_info)
         if not pcm:
             return {"ok": False, "error": "empty TTS PCM", "status": "tts_failed", "session_id": session.session_id, "turn_id": ctx.turn_id, "request_id": ctx.request_id}
         audio_duration = len(pcm) / 2 / 24.0 / 1000.0
@@ -3483,7 +3527,14 @@ class LiveEngine:
         self._cleanup_tts_dir()
         if ctx.second and max(len(say), len(ctx.second.say)) > 56:
             ctx.second, ctx.skip_second = None, "part_too_long"
-        segments = [say, ctx.second.say] if ctx.second else _split_say_segments(say)
+        # A fresh TTS request can reset pace and prosody mid-sentence.
+        # Preserve streaming on longer replies and explicit two-action splits.
+        if ctx.second:
+            segments = [say, ctx.second.say]
+        elif ctx.provider == "qwen" and ctx.config.get("naturalChat") is True and len(say) <= 80:
+            segments = [say]
+        else:
+            segments = _split_say_segments(say)
         if not segments:
             return {"ok": False, "error": "empty TTS segments", "status": "tts_failed", "session_id": session.session_id, "turn_id": ctx.turn_id, "request_id": ctx.request_id}
 
@@ -3508,7 +3559,7 @@ class LiveEngine:
         first_tts_s = self._clock() - first_t0
         if not self._ctx_valid(ctx):
             return self._canceled_result(ctx)
-        first_pcm = Path(first_info["pcm_path"]).read_bytes()
+        first_pcm = self._read_reply_pcm(ctx, segments[0], first_info)
         if not first_pcm:
             return {"ok": False, "error": "empty TTS PCM", "status": "tts_failed", "session_id": session.session_id, "turn_id": ctx.turn_id, "request_id": ctx.request_id}
         first_duration = len(first_pcm) / 2 / 24.0 / 1000.0
@@ -3639,7 +3690,7 @@ class LiveEngine:
                     info = self._synthesize_segment(ctx, seg, ctx.second or ctx.first, first_segment=False)
                     if not self._ctx_valid(ctx):
                         break
-                    pcm = Path(info["pcm_path"]).read_bytes()
+                    pcm = self._read_reply_pcm(ctx, seg, info)
                     if not pcm:
                         raise RuntimeError("empty TTS segment PCM")
                     seg_d = len(pcm) / 2 / 24.0 / 1000.0

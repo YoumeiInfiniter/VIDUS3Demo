@@ -515,7 +515,7 @@
         <input type="checkbox" autocomplete="off" id="reviewRoom"> 本机复盘保留候选弹幕原文
       </label>
       <label class="row hint" style="margin-top:8px">
-        <input type="checkbox" autocomplete="off" id="naturalChat"> 自然接话实验 · 减少追问，Qwen 临时使用混合语气和较慢语速
+        <input type="checkbox" autocomplete="off" id="naturalChat"> 自然接话实验 · 本场 Qwen 使用混合语气与语速控制，覆盖后台原声设置
       </label>
       <div id="focusCard" class="focus-card">
         <div class="focus-label">当前状态</div>
@@ -813,10 +813,10 @@
 
 <script>
 const IDLE_MOTIONS = [
-  '放松坐姿，自然眨眼，眼神柔和地看向镜头，嘴角带一点浅浅的笑意，身体随呼吸轻微起伏',
-  '轻轻理一下耳边头发，视线自然移向镜头',
-  '轻轻点头，露出自然的微笑',
-  '自然眨眼，稍微换个坐姿，视线在镜头和旁边之间轻轻移动'
+  '视线往旁边稍偏下方扫一眼，上半身微微前倾，再看回镜头',
+  '双肩放松，身体重心轻轻移向一侧，再缓慢回正',
+  '自然呼吸，轻轻偏头，目光从屏幕下方回到镜头',
+  '上身略微坐直，肩膀舒展开，再自然放松坐好'
 ];
 
 const DEFAULT_CONFIG = {
@@ -1202,7 +1202,7 @@ function renderDirector() {
   const queued = pending ? (themeDue() ? '下一轮' : showTime(pending.at)+' 后')+' → '+pending.title : '';
   const due = state.endReminder && state.clock >= state.endReminder;
   const alarm = state.endReminder ? (due ? '已到收尾时间，待确认' : showTime(state.endReminder)+' 提醒收尾') : '';
-  const phase = ending && ({waiting:'等当前回复结束',closing:'正在告别',finishing:'正在结束会话'})[ending.phase];
+  const phase = ending && ({waiting:'等当前回复结束',closing:'正在告别',draining:'等待告别画面播完',finishing:'正在结束会话'})[ending.phase];
   const total = state.timelineEnabled ? state.presetEvents.length : state.queue.length;
   let done = state.timelineEnabled ? 0 : Math.min(total,state.queueIndex);
   if (state.timelineEnabled && state.clock > 0) {
@@ -2609,6 +2609,18 @@ function startClosingTurn() {
   }
   renderAll();
 }
+// The WS sender finishes before the RTC viewer. Hold only a normal closing;
+// emergency disconnect, lease loss and the server watchdog take precedence.
+function holdClosingPlayback(sp, confirmed) {
+  const end = state.gracefulEnd;
+  if (!sp.real || sp.kind !== 'closing' || end?.phase !== 'closing') return;
+  const gap = sp.frames && !sp.frames.hidden ? sp.frames.max : 0;
+  const delay = confirmed ? 3500 + Math.min(2500, gap >= 500 ? gap : 0) : 6000;
+  end.phase = 'draining';
+  end.holdUntil = performance.now() + delay;
+  addLog('告别' + (confirmed ? '音频已发完' : '发送状态未确认') +
+    '，为接收端播放预留 ' + (delay / 1000).toFixed(1) + ' 秒。');
+}
 async function finishGracefulEnd(reason = 'graceful_end') {
   if (!state.gracefulEnd || state.gracefulEnd.phase === 'finishing') return;
   state.gracefulEnd.phase = 'finishing';
@@ -2708,11 +2720,13 @@ function tick() {
   // 结束当前回复（真实模式以后端 playback 结束为准；估算仅在后端状态不可用/兜底时使用）
   if (state.speaking && state.clock >= state.speaking.end) {
     const sp = state.speaking;
-    const waitBackend = sp.real && !sp.playbackUnavailable && !sp.backendEnded && state.clock < (sp.hardEnd || (sp.end + 20));
+    const waitBackend = sp.real && (!sp.playbackUnavailable || sp.playbackConfirmed) &&
+      !sp.backendEnded && state.clock < (sp.hardEnd || (sp.end + 20));
     if (waitBackend) {
       if (!sp.waitLogged) { sp.waitLogged = true; addLog('[真实] 估算时长已到，但后端尚未确认音频发送完毕；继续等待实际结束，不提前切下一条。'); }
     } else {
       addLog(`第 ${state.turn} 轮回复结束（${sp.real ? '真实；' + (sp.playbackUnavailable ? '后端播放状态不可用，估算兜底' : '估算兜底') : '预演'}）。`);
+      holdClosingPlayback(sp, false);
       if (sp.real) { state.activeTurn = null; state.currentTurnId = null; state.currentRequestId = null; }
       state.speaking = null;
       state.playbackPollAt = 0;
@@ -2723,6 +2737,8 @@ function tick() {
     if (state.gracefulEnd.phase === 'waiting' && !state.speaking && !state.thinking && !pttActive()) {
       startClosingTurn();
     } else if (state.gracefulEnd.phase === 'closing' && !state.speaking && !state.thinking && !pttActive()) {
+      finishGracefulEnd('graceful_end');
+    } else if (state.gracefulEnd.phase === 'draining' && now >= state.gracefulEnd.holdUntil) {
       finishGracefulEnd('graceful_end');
     }
     renderAll();
@@ -2828,6 +2844,7 @@ function reportTurnFrames(turn, last) {
   if (stats.hidden || document.hidden) return;
   const tail = performance.now() - stats.last;
   const max = Math.round(Math.max(stats.max, tail));
+  stats.max = max;
   const audio = last.pacing?.max_gap_s;
   const packets = Number.isFinite(audio) ? ' · 音频最大发包间隔 ' + Math.round(audio * 1000) + ' ms' : '';
   addLog(`[第 ${state.turn} 轮画面] 收到 ${stats.count} 次呈帧回调，最长间隔 ${max} ms，≥500 ms 共 ${stats.gaps + Number(tail >= 500)} 次${packets}。仅反映浏览器回调，不判断人物是否静止。`);
@@ -2836,6 +2853,7 @@ function finishRealPlaybackFromBackend(turnId, last) {
   if (!state.speaking || state.speaking.turnId !== turnId) return;
   const sentMs = Number(last && last.sent_ms) || 0;
   reportTurnFrames(state.speaking, last);
+  holdClosingPlayback(state.speaking, last.status === 'sent');
   const first = last.action_report;
   for (const [index, report] of [first, first?.second].entries()) {
     if (!report || report.status === 'none') continue;
@@ -2862,14 +2880,17 @@ function maybeSendIdleMicroAction() {
   if (state.gracefulEnd || state.endingCompleted || state.viduConnecting || state.viduStopping) return;
   if (state.thinking || state.speaking || pttActive()) return;
   if (state.events.some(e => e.status === 'pending')) return;
-  if (state.auto.active || (state.timelineEnabled && state.events.some(e => e.status === 'scheduled'))) return;
+  // Future arrivals should not suppress motion throughout a quiet timeline.
+  if ((state.auto.active && state.auto.nextAt <= state.clock + 2) ||
+      (state.timelineEnabled && state.events.some(e => e.status === 'scheduled' && e.t <= state.clock + 2))) return;
   const microInterval = Math.max(1, Math.min(60, Number(state.config.idleMicroInterval) || 4));
   if (!state.idleMicroAt) { state.idleMicroAt = state.clock + microInterval; return; }
   if (state.clock < state.idleMicroAt) return;
   state.idleMicroAt = state.clock + microInterval;
   const list = IDLE_MOTIONS && IDLE_MOTIONS.length ? IDLE_MOTIONS : ['自然眨眼，轻轻呼吸，身体微微晃动'];
-  const action = list[state.idleMicroActionIdx % list.length];
-  state.idleMicroActionIdx += 1;
+  const index = state.idleMicroActionIdx || 0;
+  const action = list[index % list.length];
+  state.idleMicroActionIdx = index + 1;
   state.idleActionShown = action;
   addLog(`真实待机微动作（type9，每 ${microInterval}s，防止静默定格）：${action}`);
   apiFetch('/api/vidu/control/action', {
@@ -3089,7 +3110,7 @@ function finishRealTurn(focus, data, token) {
   state.idleSince = null; state.nextIdleAt = null; state.idleActionIdx = 0; state.idleActionShown = null;
   addLog(`[真实] 第 ${state.turn} 轮开始播放：LLM ${data.timings && data.timings.llm_s}s / TTS ${data.timings && data.timings.tts_s}s / 音频 ${duration.toFixed(1)}s / 动作计划 ${data.action || "无回应动作"}${data.action_report?.second?.motion ? " → " + data.action_report.second.motion : ""}`);
   if (Array.isArray(data.tone_plan) && data.tone_plan.some(p => p.reason !== 'off')) {
-    const styles = {curious:'好奇', empathetic:'共情', playful:'调侃', surprised:'惊讶', serious:'认真'};
+    const styles = {neutral:'自然接话', curious:'好奇', empathetic:'共情', playful:'调侃', surprised:'惊讶', serious:'认真'};
     const reasons = {provider:'服务商不适用', inline_cue:'原文含语音标记', refusal:'拒绝或撤回', serious_context:'严肃语境', unknown:'语气无效'};
     const labels = data.tone_plan.map(p => {
       if (p.mode === 'off') return reasons[p.reason] ? '原声（' + reasons[p.reason] + '）' : '原声';
@@ -4043,6 +4064,8 @@ function renderEndingNotice() {
     n.className = 'notice warn';
     n.textContent = state.gracefulEnd.phase === 'waiting'
       ? '已请求结束：不再接收新弹幕/语音；等待当前回复结束后进入下播收尾结束语。'
+      : state.gracefulEnd.phase === 'draining'
+      ? '正在等待告别画面播完，约 ' + Math.max(0, Math.ceil((state.gracefulEnd.holdUntil-performance.now())/1000)) + ' 秒后自动挂断。仍在计费，紧急时可直接断开。'
       : '收尾中：正在生成/播放结束语，不再接收新弹幕/语音；结束后自动停止并挂断 Vidu（核对 ended）。';
   } else if (state.endingCompleted || state.mode === 'ended') {
     n.className = 'notice warn';
