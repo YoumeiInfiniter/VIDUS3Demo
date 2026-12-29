@@ -9,6 +9,7 @@
 !/app/*.py
 !/app/console.html
 !/app/settings.html
+!/app/review.html
 !/app/offline_tests/
 !/app/gestures/
 !/app/scenarios/

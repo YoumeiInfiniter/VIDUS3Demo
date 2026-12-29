@@ -34,6 +34,7 @@ from show_prompt import (ACTION_TEXT, LAUGH_INSTRUCTIONS, TONE_INSTRUCTIONS, TWO
                          _extract_strict_reply, _room_rows, voice_control)
 from show_memory import ShowMemory, compose_messages
 from show_vectors import QwenVectors
+from session_review import context_event
 from qwen_tts import DEFAULT_KEY as TTS_KEY, TONE_CUES, clean_spoken_text, synthesize_qwen, tone_input
 from volc_tts import synthesize_volc
 from voice_manager import VOICE_MANAGER
@@ -3243,6 +3244,12 @@ class LiveEngine:
         two_part = self._streaming_tts and ctx.config.get("twoPartActions") is True
         if two_part:
             messages[0]["content"] += TWO_PART_INSTRUCTIONS
+        # Associate dispatch, memory and playback without retaining full prompts.
+        try:
+            self._log_live(context_event(ctx, messages, refs, session.memory.last_recent_ids))
+        except Exception:
+            self._log_live({"event": "context_archive_failed", "session_id": session.session_id,
+                            "turn_id": ctx.turn_id, "turn": ctx.seq_no})
         if session.memory.vectors or kind == "voice":
             report = dict(state=session.memory.last_search["state"],
                           sources=[ref["source"] for ref in refs])

@@ -68,6 +68,7 @@
   .col-center { min-height:0; }
   .stage-card { display:flex; flex-direction:column; height:100%; padding:12px; }
   .col-right { display:flex; flex-direction:column; gap:12px; }
+  .review-link { font-size:13px; font-weight:550; margin-right:auto; }
   .reply-panel { flex:none; padding-bottom:12px; }
   .feed-panel { flex:1 0 245px; display:flex; flex-direction:column; min-height:245px; }
   .history { margin-top:12px; border-top:1px solid var(--line); }
@@ -491,6 +492,7 @@
     <div class="card reply-panel">
       <div class="row between">
         <h2>主播回复</h2>
+        <a href="/review.html" class="review-link" target="_blank" rel="noopener noreferrer">场次复盘 ↗</a>
         <span class="hint" id="speakingHint">空闲</span>
       </div>
       <label class="row hint">弹幕视野
@@ -509,6 +511,9 @@
         </select>
       </label>
       <div class="hint">连接前选择。实验模式将候选弹幕和已发送对话交给百炼 Flash，额外计费。未就绪沿用规则。</div>
+      <label class="row hint" style="margin-top:8px" title="仅在已获允许的测试场景使用。额外保存派发时最近 15 秒内最多 60 条候选弹幕的昵称、原话，可能含个人信息。默认关闭。">
+        <input type="checkbox" autocomplete="off" id="reviewRoom"> 本机复盘保留候选弹幕原文
+      </label>
       <div id="focusCard" class="focus-card">
         <div class="focus-label">当前状态</div>
         <div class="focus-title">未开始</div>
@@ -2038,6 +2043,21 @@ function roomSnapshot(focus) {
   }
   return {mode, now, total: arrived.length, events};
 }
+// Diagnostics stay outside room selection, prompt construction and memory writes.
+function reviewWindow(focus) {
+  if (!focus.room) return undefined;
+  const primary = new Set(focus.events.map(e => e.id));
+  const recent = state.events.filter(e => !primary.has(e.id) && ['paid','normal'].includes(e.kind)
+    && ['pending','selected','failed'].includes(e.status) && e.t > state.clock - 15 && e.t <= state.clock);
+  const out = {total:recent.length, blocked:!!focus.room.blocked};
+  if (focus.room.reasons) out.picks = focus.room.events.map((e,i) => ({id:e.id, why:focus.room.reasons[i]}));
+  if (el('reviewRoom').checked) {
+    out.record = true;
+    out.nearby = recent.sort((a,b) => a.t-b.t || a.id-b.id).slice(-60)
+      .map(e => ({id:e.id, t:e.t, speaker:Array.from(e.speaker).slice(0,40).join(''), text:Array.from(e.text).slice(0,200).join('')}));
+  }
+  return out;
+}
 function audiencePayload(focus) {
   const room = focus.room;
   return {
@@ -2956,6 +2976,7 @@ async function generateRealReply(focus) {
     focus: {
       kind: focus.kind, reason: focus.reason, song_requested: !!focus.song_requested,
       ...audiencePayload(focus),
+      review: reviewWindow(focus),
       direction: focus.direction || '',
       idleIndex: focus.idleIndex,
       theme_transition: switchedTheme ? { from: switchedTheme.from, to: switchedTheme.title, duration: switchedTheme.duration } : undefined
@@ -3490,6 +3511,7 @@ async function disconnectVidu(sendStop = true, finalStatus = null, opts = {}) {
   const targetRequestId = opts.targetRequestId !== undefined ? opts.targetRequestId : state.viduRequestId;
   state.viduStopping = true;
   state.viduStoppingReason = reason;
+  el('reviewRoom').checked = false;
   clearDirector();
   clearFirstFrameTimer();
   cancelPtt('disconnect');

@@ -1767,6 +1767,24 @@ test('graceful ending: blocks new input, waits current reply, says closing, auto
   assert(p.errors.length === 0, 'no JS errors: ' + p.errors.join('\n'));
 });
 
+test('review: park dispatch diagnostics require opt-in for candidate quotes', async () => {
+  const p=makePage({search:'?topic=park&mode=timeline'});
+  await p.flush(12);
+  p.getEl('roomMode').value='linked';
+  p.click('btnStart');
+  await p.advance(16900);
+  const f=p.state().focus;
+  const out=p.call('reviewWindow',f);
+  eq(out.nearby,undefined);
+  eq(out.picks.length,2);
+  p.getEl('reviewRoom').checked=true;
+  const rows=p.call('reviewWindow',f).nearby;
+  eq(rows.length,out.total);
+  eq(rows.some(x=>f.events.some(e=>e.id===x.id)),false);
+  eq(rows.some(x=>'viewer_id' in x || 'amount' in x),false);
+  eq(p.call('audiencePayload',f).room.events.length,2);
+});
+
 test('director: train changes at the first reply after 01:35, without resetting the trip', async () => {
   const p = makePage({search:'?topic=train&mode=timeline&speed=10'});
   await p.flush(12);

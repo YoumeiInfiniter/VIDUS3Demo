@@ -23,6 +23,7 @@ from asr_omni import transcribe_file
 from live_pipeline import ENGINE, HARNESS_VERSION, LiveError, exclude_proxy_env
 from voice_manager import VOICE_MANAGER, VoiceError, MAX_AUDIO_BYTES
 from gesture_library import public_library
+import session_review
 
 HERE = Path(__file__).resolve().parent
 TOPIC_SCENARIO_FILES = {
@@ -153,6 +154,17 @@ class Handler(SimpleHTTPRequestHandler):
             if self._require_token():
                 self._send_json(self.engine.service_settings())
             return
+        if path == "/api/review":
+            if not self._require_token():
+                return
+            try:
+                root = self.engine._archive_dir
+                show = parse_qs(urlparse(self.path).query).get("show", [""])[0]
+                result = session_review.detail(root, show) if show else session_review.catalog(root)
+                self._send_json({"ok": True, **result})
+            except (OSError, ValueError, TypeError, RecursionError):
+                self._send_json({"ok": False, "error": "场次不存在或无法读取，请刷新列表。"}, 404)
+            return
         if path == "/api/session":
             if not self._require_token():
                 return
@@ -235,10 +247,10 @@ class Handler(SimpleHTTPRequestHandler):
                 "max_upload_bytes": ASR_MAX_UPLOAD_BYTES, "max_audio_s": ASR_MAX_DURATION_SECONDS,
             })
             return
-        if path in ("/", "/console.html", "/settings.html"):
-            settings_page = path == "/settings.html"
+        if path in ("/", "/console.html", "/settings.html", "/review.html"):
+            settings_page = path in ("/settings.html", "/review.html")
             try:
-                html = (HERE / ("settings.html" if settings_page else "console.html")).read_text(encoding="utf-8")
+                html = (HERE / (path[1:] if settings_page else "console.html")).read_text(encoding="utf-8")
                 meta = f'<meta name="console-token" content="{LOCAL_TOKEN}">'
                 if '<meta name="console-token"' not in html:
                     html = html.replace("</head>", meta + "\n</head>", 1)
@@ -268,7 +280,7 @@ class Handler(SimpleHTTPRequestHandler):
             return
         path = self.path.split("?", 1)[0]
         protected = {
-            "/api/settings",
+            "/api/settings", "/api/review/note",
             "/api/voice", "/api/turn", "/api/memory/prepare", "/api/vidu/start",
             "/api/vidu/heartbeat", "/api/vidu/interrupt", "/api/vidu/verify",
             "/api/avatar", "/api/avatar/reset",
@@ -276,6 +288,16 @@ class Handler(SimpleHTTPRequestHandler):
             "/api/vidu/control/action", "/api/vidu/control/background", "/api/vidu/control/remove", "/api/vidu/control/reset",
         }
         if path in protected and not self._require_token():
+            return
+        if path == "/api/review/note":
+            try:
+                note = session_review.save_note(self.engine._archive_dir, self._read_json())
+                if note is None:
+                    self._send_json({"ok": False, "error": "这条批注已在其他窗口更新。请先复制草稿，再刷新核对。"}, 409)
+                else:
+                    self._send_json({"ok": True, "note": note})
+            except (OSError, ValueError, TypeError, RecursionError):
+                self._send_json({"ok": False, "error": "未保存。请检查批注长度、场次和本地文件。"}, 400)
             return
         if path == "/api/settings":
             body = self._read_json()

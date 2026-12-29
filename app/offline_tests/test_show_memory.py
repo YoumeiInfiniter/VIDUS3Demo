@@ -477,6 +477,12 @@ class EngineMemoryTests(EngineTestBase):
                 saved = json.loads(path.read_text())
                 self.assertEqual(saved["show_id"], sid)
                 self.assertEqual(saved["events"][-1]["host"], res["say"])
+                from session_review import detail
+                t = detail(path.parent.parent, path.parent.name)["turns"][-1]
+                self.assertEqual(t["n"], 21)
+                self.assertTrue(t["written"])
+                self.assertIn("鼓手", str(t["refs"]))
+                self.assertEqual(t["context"]["recent"], [15, 16, 17, 18, 19, 20])
 
     def test_named_voice_memory_reaches_prompt_and_logs_source_without_vector_call(self):
         eng, _, llm, _, root = self.make()

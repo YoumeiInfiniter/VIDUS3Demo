@@ -158,6 +158,7 @@ class ShowMemory:
         self._documents = {}
         self._unindexed = []
         self.last_search = {}
+        self.last_recent_ids = []
 
     def enable_vectors(self, mode, encode):
         """Choose once, before the first event. Browser room mode is independent."""
@@ -504,6 +505,7 @@ class ShowMemory:
                         PRIVATE.search(e["speaker"] + e["text"] + row["host"]) for e in row["inputs"]):
                     skip.add(i)
             recent = [m for i, pair in self._recent if i not in skip for m in pair]
+            self.last_recent_ids = [i for i, _ in self._recent if i not in skip]
             if voice_control(focus):
                 self.last_search = dict(mode=self.mode, state="skip", reason="voice_control", source="rules")
                 return [], []

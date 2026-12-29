@@ -1,0 +1,382 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>场次复盘 · 直播控制台</title>
+<style>
+*{box-sizing:border-box}
+:root{font:14px/1.6 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;color:#1c2b3d;background:#f3f5f8;--muted:#607084;--line:#e2e7ee;--blue:#115fbe;--green:#147261;font-variant-numeric:tabular-nums}
+body,h1,h2,h3,p{margin:0} h1{font-size:19px}h2{font-size:16px}h3{font-size:14px}small,.muted{color:var(--muted);font-size:12px}
+button,select,input,textarea{font:inherit;color:inherit;font-size:13px;padding:7px 11px;border:1px solid #d6dee8;background:white;border-radius:8px;max-width:100%;min-width:0}
+button,select,summary{cursor:pointer}button:hover:enabled{border-color:#879ebd;background:#f5f8ff}
+button:focus-visible,summary:focus-visible,select:focus,input:focus,textarea:focus{outline:2px solid #4090f1;outline-offset:2px}
+button:disabled{opacity:.52;cursor:default}button.primary,button.primary:hover:enabled{color:white;background:var(--blue);border-color:var(--blue)}
+[hidden]{display:none!important}
+.row{display:flex;align-items:center;gap:9px;flex-wrap:wrap;min-width:0}.spread{justify-content:space-between}
+header{background:#fff;border-bottom:1px solid var(--line)}
+header>div,main{max-width:1440px;margin:auto;padding:14px 26px}
+.logo{display:grid;place-items:center;width:32px;height:32px;color:#b3e2ff;background:#192d40;border-radius:10px}
+#shows{width:min(445px,44vw);font-weight:550}
+#notice{padding:8px 12px;color:#7a4b16;background:#fff3d9;border-radius:9px;margin-bottom:12px}
+#notice:empty{display:none}
+#overview{padding:17px 22px;background:#182d43;border-radius:15px;color:#fff}
+#overview small{color:#bfd1e1}
+#overview h2{font-size:18px;overflow-wrap:anywhere}
+#metrics{display:grid;grid-template-columns:repeat(6,1fr);gap:8px;margin-top:15px}
+.metric{padding:0 12px;border-left:1px solid #ffffff26;display:grid;gap:1px}
+.metric:first-child{padding-left:0;border:0}
+.metric strong{font-size:24px;font-weight:570;line-height:1.3;letter-spacing:-.3px}
+.metric:first-child strong{color:#8ee5d0}
+.tag{font-size:12px;background:#edf2f8;border-radius:6px;color:#45617e;padding:2px 7px;display:inline-block;max-width:100%;overflow-wrap:anywhere}
+.tag.good{color:var(--green);background:#e3f5ef}.tag.warn{color:#995215;background:#fff0d9}
+.tag.bad{color:#a83838;background:#ffeaea}
+#overview .tag.good{background:#254c52;color:#9cebd5}
+#info{color:var(--muted);font-size:12px;margin:10px 4px;overflow-wrap:anywhere}
+.workspace{display:grid;grid-template-columns:minmax(265px,27%) minmax(0,1fr) minmax(244px,22%);gap:14px;align-items:start}
+.panel{background:white;border:1px solid var(--line);border-radius:14px;min-width:0;overflow-wrap:anywhere}
+aside,article{padding:17px}aside{position:sticky;top:12px;max-height:calc(100dvh - 26px);overflow:auto}
+#list{display:grid;gap:4px;max-height:max(330px,calc(100dvh - 460px));overflow:auto;padding:3px;margin:7px -3px 0}
+#list button{text-align:left;display:block;width:100%;padding:10px;border:1px solid transparent;border-bottom-color:#edf1f5;border-radius:9px;overflow:hidden}
+#list button.selected{background:#edf5ff;border:1px solid #a8cdf6;box-shadow:inset 3px 0 #287bd5}
+#list .snippet{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:4px;font-size:13px}
+#list .row{gap:5px}#list time{margin-left:auto;color:var(--muted);font-size:11px}
+#search{width:100%;margin:11px 0 8px}#filter{flex:1}
+#ratings button[aria-pressed=true]{background:#eaf4ff;color:#125caa;border-color:#83b5ea;font-weight:600}
+#ratings{display:grid;grid-template-columns:1fr 1fr;gap:7px;margin:11px 0}
+label{display:block;font-weight:550;margin:12px 0 5px;font-size:13px}
+#feedback select,textarea{width:100%}textarea{resize:vertical;min-height:115px;line-height:1.7}
+#feedback .primary{width:100%;margin:8px 0}#saveNote{min-height:36px}
+#status{white-space:pre-wrap;color:var(--green);font-size:12px}#status.error{color:#b32424}
+section+section,.rule{border-top:1px solid var(--line);margin-top:15px;padding-top:14px}
+.line{white-space:pre-wrap;word-break:break-word;line-height:1.72;margin:5px 0}
+.dialogue{background:#f3f7fc;border-radius:10px;padding:11px 14px;margin-top:9px}
+.dialogue.host{background:#eef8f5}
+.dialogue b{font-size:12px;color:#2d658f}.host b{color:#156858}
+#evidence h3{display:flex;align-items:center;gap:8px;margin-bottom:6px}
+#evidence h3 span{font-size:11px;font-weight:600;color:#667c96}
+#evidence .row+.line{margin-top:7px}#evidence small{display:block;margin-top:5px}
+.ref{padding:3px 9px;font-size:12px;margin:4px 4px 0 0;color:var(--blue)}
+.kv{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-top:8px}
+.kv div{border-radius:8px;background:#f5f7fa;padding:6px 10px;font-size:13px}
+details{margin-top:7px}summary{font-size:13px;color:var(--blue)}
+#empty{padding:50px 20px;text-align:center}
+#empty h2{margin-bottom:8px}
+footer{margin:14px 0;color:var(--muted);font-size:12px}
+@media(max-width:1120px){.workspace{grid-template-columns:minmax(265px,32%) minmax(0,1fr)}#feedback{position:static;grid-column:2;max-height:none}#ratings{grid-template-columns:repeat(4,1fr)}#timeline{grid-row:1/3}#shows{width:38vw}.metric{padding:0 6px}.metric strong{font-size:21px}}
+@media(max-width:810px){main,header>div{padding:12px}#shows{width:auto;flex:1}header .tools{width:100%}#metrics{grid-template-columns:repeat(3,1fr);gap:12px 0}.metric:nth-child(4){border:0;padding-left:0}#overview{padding:14px}.workspace{display:block}.panel{padding:14px;margin-bottom:10px}aside{position:static;max-height:none}#list{max-height:180px}#ratings{grid-template-columns:1fr 1fr}.metric strong{font-size:19px}.metric small{font-size:11px}}
+</style>
+</head>
+<body>
+<header><div class="row spread">
+ <div class="row"><span class="logo"><svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M4 15V9M9 20V4M14 17V7M19 14v-4"/></svg></span><h1>场次复盘</h1><small id="library">本机归档</small></div>
+ <div class="row tools"><select id="shows" aria-label="选择场次"></select><button id="refresh">刷新</button><button id="export" disabled>导出复盘</button></div>
+</div></header>
+<main>
+<div role="alert" id="notice"></div>
+<div id="overview" hidden><div class="row spread"><div class="row"><h2 id="title"></h2><span id="ended"></span></div><small id="meta"></small></div><div id="metrics"></div></div>
+<p id="info"></p>
+<div id="empty" class="panel"><h2>正在读取场次</h2><p class="muted">仅加载本机已归档的记录</p></div>
+<div class="workspace" hidden id="work">
+ <aside class="panel" id="timeline">
+   <div class="row spread"><h2>回合时间线</h2><small id="count"></small></div>
+   <input id="search" type="search" placeholder="搜观众、弹幕、台词或批注" aria-label="搜索回合">
+   <div class="row"><select id="filter" aria-label="筛选回合">
+   <option value="all">全部回合</option><option value="issues">异常与打断</option><option value="recall">有历史引文</option>
+   <option value="skip">检索跳过</option><option value="motion">有动作计划</option><option value="pending">未评价</option>
+   <option value="marked">有批注</option><option value="retest">问题与待复测</option></select><button id="reset">清除筛选</button></div>
+   <div id="list"></div>
+ </aside>
+ <article class="panel">
+   <div class="row spread"><div class="row"><h2 id="heading"></h2><span id="outcome"></span></div>
+    <div class="row"><button id="prev">上一轮</button><button id="next">下一轮</button></div>
+   </div>
+   <div id="evidence"></div>
+ </article>
+ <aside class="panel" id="feedback">
+  <div class="row spread"><h2>人工评价</h2><small id="marked"></small></div>
+  <div id="ratings"></div>
+  <label for="tag">关注环节</label><select id="tag"></select>
+  <label for="note">观察与改进</label>
+  <textarea id="note" rows="6" maxlength="2000" placeholder="哪句话让你觉得不自然？当时更希望主播怎么接？"></textarea>
+  <button id="saveNote" class="primary">保存本轮评价</button><p id="status" role="status"></p>
+  <small>单独保存在本机场次文件夹，不修改原始记录。导出包含本场已保存批注和相关原话，请注意隐私。</small>
+  <div class="rule"><h3>本场待复查</h3><div id="flagged"></div></div>
+ </aside>
+</div>
+<footer>本机私有 · 仅展示已归档数据。发完指音频发送流程完成，观众端是否听到、动作是否自然仍需回看。未记录的字段用「—」表示。</footer>
+</main>
+<script>
+'use strict';
+const $=id=>document.getElementById(id);
+const kinds={normal:'普通弹幕',merged:'合并弹幕',voice:'主人语音',paid:'醒目留言',opening:'开场',idle_topic:'冷场接话',closing:'告别'};
+const outcomes={sent:'已发完',interrupted:'被打断',failed:'失败',unknown:'未确认',cancelled:'已取消'};
+const modes={rules:'规则记忆',hybrid:'混合记忆',vector:'向量记忆',focus:'A · 本轮焦点',window:'B · 最近窗口',clues:'C · 精选补充',linked:'D · 多人接话'};
+const states={skip:'跳过',ready:'向量就绪',cold:'查询未就绪',failed:'向量失败',incomplete:'部分向量缺失',public_history:'公开历史',named:'点名召回'};
+const reasons={no_owner:'没有可确认的单一观众',no_vectors:'未启用向量',no_pool:'没有符合条件的旧片段',no_documents:'尚无可检索片段',voice_control:'主人控制指令',private:'隐私保护',query_ineligible:'问题不满足检索条件',recent_only:'只用近期对话',kind_skipped:'此类回合不查旧事',kind_not_searchable:'此类回合不走向量',voice_no_named:'未识别到点名',named_ambiguous:'称呼有歧义',named_not_question:'没有明确追问',named_no_evidence:'点名缺少可用证据',vector_failed:'向量请求失败',vector_cold:'查询向量未备好',vector_incomplete:'部分历史向量未备好'};
+const motion={sent:'已发送',none:'无动作',skipped:'已跳过',failed:'失败',pending:'等待中',planned:'已计划',not_sent:'未发送',canceled:'已取消'};
+const labels=['未评价','表现好','有问题','待复测'];
+const tags=['未分类','弹幕筛选','记忆','台词','动作','语音','延迟','调度','其他'];
+const label=(map,v)=>Object.hasOwn(map,v)?map[v]:v||'—';
+const fmt=(n,unit='')=>n==null?'—':Number(n.toFixed(2))+unit;
+const when=ts=>ts?ts.slice(0,19).replace('T',' '):'时间未记录';
+const blank=()=>({status:'未评价',tag:'未分类',text:'',version:0});
+let data,active,visible=[],rating,dirty=false,busy=false,loading=false;
+const saved=t=>data.feedback[t.n]||blank();
+const marked=t=>{const a=saved(t);return a.status!=='未评价'||a.text||a.tag!=='未分类'};
+const flagged=t=>['有问题','待复测'].includes(saved(t).status);
+const issue=t=>t.status!=='sent'||t.errors.length||[t.motion,t.secondStatus].includes('failed');
+function node(tag,txt='',cls=''){
+  const e=document.createElement(tag); e.className=cls;e.textContent=txt;return e;
+}
+function badge(txt,kind=''){return node('span',txt,'tag '+kind)}
+function outcome(t){return badge(label(outcomes,t.status),t.status==='sent'?'good':t.status==='failed'?'bad':'warn')}
+const mainText=t=>t.inputs.map(x=>x.speaker+'：'+x.text).join('\n');
+function ref(n,txt='第 '+n+' 轮'){
+  const b=node('button',txt,'ref');
+  b.disabled=!data.turns.some(t=>t.n===n);
+  b.onclick=()=>{if(allow()){clearFilters();select(n)}};
+  return b;
+}
+async function api(path,body){
+  const token=document.querySelector('meta[name="console-token"]')?.content;
+  if(!token)throw Error('请通过本机直播服务打开复盘页。');
+  const opt={cache:'no-store',headers:{'X-Console-Token':token}};
+  if(body){opt.method='POST';opt.headers['Content-Type']='application/json';opt.body=JSON.stringify(body)}
+  const r=await fetch('/api/review'+path,opt);
+  if(r.status===401)throw Error('服务已重启，请重新打开复盘页。');
+  const obj=await r.json();
+  if(!r.ok||!obj.ok)throw Error(obj.error||'本机归档读取失败');
+  return obj;
+}
+function allow(){return !busy&&!loading&&(!dirty||confirm('本轮评价尚未保存，放弃草稿并继续？'))}
+function clearFilters(){$('filter').value=lastFilter='all';$('search').value=lastQuery=''}
+function empty(title,txt){
+  $('work').hidden=true;$('empty').hidden=false;
+  $('empty').replaceChildren(node('h2',title),node('p',txt,'muted'));
+}
+async function load(key,refresh=false){
+  if(!allow()){$('shows').value=data?.meta.key||'';return}
+  const last=data?.meta.key, previous=active?.n;
+  loading=true;dirty=false;
+  $('notice').textContent='';$('shows').disabled=$('refresh').disabled=$('export').disabled=true;
+  $('work').hidden=$('overview').hidden=true;$('info').textContent='';
+  empty('正在读取场次','仅读取本机资料');
+  try{
+    if(refresh){
+      const res=await api('');
+      $('library').textContent='本机 · '+res.shows.length+' 场'+(res.skipped?' · 跳过 '+res.skipped+' 个无效目录':'');
+      $('shows').replaceChildren(...res.shows.map(m=>new Option(when(m.start)+'　'+(m.title||'未命名节目')+' · '+fmt(m.count)+' 轮',m.key)));
+      if(!res.shows.length){data=null;empty('还没有场次归档','本地预演不会生成真实场次。已有直播正常结束后可在此刷新。');return}
+      if(!key&&/^#\d{14}$/.test(location.hash))key=res.shows.find(m=>m.key.startsWith(location.hash.slice(1)+'-'))?.key;
+      if(!res.shows.some(m=>m.key===key))key=res.shows[0].key;
+    }
+    $('shows').value=key;
+    data=await api('?show='+encodeURIComponent(key));
+    history.replaceState(null,'','#'+key.slice(0,14));
+    $('overview').hidden=false;$('export').disabled=false;$('empty').hidden=true;
+    if(key!==last)clearFilters();
+    summary();
+    if(data.turns.length){$('work').hidden=false;select(key===last?previous:null)}
+    else empty('本场没有可展示的回合','仍可查看结束状态和计费记录。');
+  }catch(e){$('notice').textContent=e.message;empty('无法加载场次','请检查本机服务，或重新选择场次。')}
+  finally{loading=false;$('shows').disabled=$('refresh').disabled=false}
+}
+function summary(){
+  const m=data.meta, rows=data.turns, count=fn=>rows.filter(fn).length;
+  $('title').textContent=m.title||'未命名节目';
+  $('ended').replaceChildren(badge(m.ended?'已确认结束':'结束待核查',m.ended?'good':'warn'));
+  $('meta').textContent=[when(m.start),label(modes,m.mode),m.stop].filter(Boolean).join('　·　');
+  const delays=rows.map(t=>t.timings.total_to_play_s).filter(v=>v!=null);
+  const mean=delays.length?delays.reduce((a,b)=>a+b,0)/delays.length:null;
+  const metrics=[
+    ['已发完 / 回合',count(t=>t.status==='sent')+' / '+rows.length,'归档生成 '+fmt(m.count)+' 轮'],
+    ['主输入',countInputs(rows),'仅计关联的观众弹幕'],
+    ['有历史引文',count(t=>t.refs.length)+' 轮','检索跳过 '+count(t=>t.search.state==='skip')+' 轮'],
+    ['平均启动耗时',fmt(mean,' s'),'至开始发送 · '+delays.length+' 轮'],
+    ['异常与打断',count(issue)+' 轮','含打断 '+count(t=>t.status==='interrupted')+' 轮'],
+    ['Vidu 积分',fmt(m.credits),fmt(m.seconds,' 秒')+' · 其他费用未汇总']
+  ];
+  $('metrics').replaceChildren(...metrics.map(([k,v,desc])=>{const x=node('div','','metric');x.append(node('small',k),node('strong',v),node('small',desc));return x}));
+  $('info').textContent=data.warnings.join(' ')||'按本场回合编号关联输入、记忆和发送结果。';
+}
+function countInputs(rows){
+  const included=rows.filter(t=>['normal','paid','merged'].includes(t.kind));
+  return included.some(t=>!t.hasInput)?'—':included.reduce((sum,t)=>sum+t.inputs.length,0)+' 条';
+}
+function matches(t){
+  const q=$('search').value.toLowerCase().trim(), f=$('filter').value;
+  if(q&&![mainText(t),t.topic,t.say,t.action,saved(t).text,...(t.context?.selected||[]).map(x=>x.text)].join(' ').toLowerCase().includes(q))return false;
+  return {all:true,issues:issue(t),recall:t.refs.length,skip:t.search.state==='skip',motion:t.action||t.second,pending:saved(t).status==='未评价',marked:marked(t),retest:flagged(t)}[f];
+}
+function timeline(){
+  const list=$('list');list.replaceChildren();
+  $('count').textContent=visible.length+' / '+data.turns.length;
+  for(const t of visible){
+    const btn=node('button','','item'+(active===t?' selected':''));
+    btn.setAttribute('aria-current',String(active===t));
+    const line=node('div','','row');
+    line.append(node('b','#'+t.n),node('small',label(kinds,t.kind)),outcome(t),node('time',t.time.slice(11,19)));
+    btn.append(line,node('div',mainText(t)||t.say||t.topic||'未留存原文','snippet'));
+    if(marked(t))btn.append(badge(saved(t).status+' · '+saved(t).tag,flagged(t)?'warn':'good'));
+    btn.onclick=()=>{if(allow())select(t.n)};
+    list.append(btn);
+  }
+  if(!visible.length)list.append(node('small','没有符合条件的回合。'));
+  const idx=visible.indexOf(active);
+  $('prev').disabled=idx<1;$('next').disabled=idx<0||idx===visible.length-1;
+  const current=list.querySelector('.selected');
+  if(current){
+    const dy=current.getBoundingClientRect().top-list.getBoundingClientRect().top;
+    if(dy<0||dy+current.offsetHeight>list.clientHeight)list.scrollTop+=dy;
+  }
+}
+function select(n){
+  visible=data.turns.filter(matches);active=visible.find(t=>t.n===n)||visible[0];
+  dirty=false;timeline();$('feedback').hidden=!active;
+  $('heading').textContent=active?'第 '+active.n+' 轮 · '+label(kinds,active.kind):'没有匹配的回合';
+  $('outcome').replaceChildren();$('evidence').replaceChildren();
+  if(!active)return;
+  $('outcome').append(outcome(active));renderTurn(active);
+  const a=saved(active);rating=a.status;$('tag').value=a.tag;$('note').value=a.text;
+  $('status').className='';$('status').textContent=a.updated?'已保存 · '+when(a.updated):'';
+  drawRating();updateFeedback();
+}
+function block(code,title){
+  const s=node('section'),h=node('h3');h.append(node('span',code),document.createTextNode(title));
+  s.append(h);$('evidence').append(s);return s;
+}
+function message(s,who,words,host=false){
+  const e=node('div','','dialogue'+(host?' host':''));e.append(node('b',who),node('p',words,'line'));s.append(e);
+}
+function grid(items){
+  const kv=node('div','','kv');
+  for(const [k,v] of items){const el=node('div');el.append(node('small',k),document.createTextNode(v));kv.append(el)}
+  return kv;
+}
+function roomLines(s,items){
+  for(const item of items)s.append(node('p','#'+item.id+' · '+fmt(item.t,'s')+'　'+(item.why?item.why+' · ':'')+(item.text?item.speaker+'：'+item.text:'未留原文'),'line'));
+}
+function renderTurn(t){
+  const c=t.context;
+  const a=block('01','本轮对话');
+  a.append(node('small',[t.time.slice(11,19),t.topic,t.stage].filter(Boolean).join(' · ')));
+  if(c?.previous)a.append(badge('转场 · '+c.previous+' → '+t.topic));
+  if(t.inputs.length)message(a,t.kind==='voice'?'主人输入':'选中的观众原话',mainText(t));
+  else a.append(node('small',t.hasInput?'节目主动发起，无观众原话。':'未找到可核对的主输入。'));
+  message(a,t.status==='sent'?'主播台词 · 已发完':'生成台词 · 不代表完整发出',t.say||'未记录台词',true);
+  if(t.inferred)a.append(node('small','旧归档按顺序与发送结果关联。'));
+  if(t.errors.length)a.append(node('p','异常记录 · '+t.errors.join('、'),'line'));
+  const b=block('02','弹幕筛选');
+  if(c){
+    const row=node('div','','row');
+    row.append(badge(label(modes,c.mode)),badge('主输入编号 '+(c.primary.join('、')||'—')),badge('现场补充 '+c.selected.length+' 条'));
+    b.append(row);
+    const rationale={normal:'按节目相关性和提问特征选出主弹幕',merged:'相近弹幕合并回应',voice:'主人语音优先',paid:'醒目留言优先'};
+    if(Object.hasOwn(rationale,t.kind))b.append(node('small',rationale[t.kind]+' · 当前调度规则'));
+    if(c.blocked)b.append(node('small','转场保护生效，现场参考已隔离。'));
+    if(c.nearby!=null)b.append(node('small','最近 15 秒可见的其他弹幕 '+c.nearby+' 条。未选中不等同于漏答。'));
+    roomLines(b,c.selected);
+    if(c.omitted.length){
+      const details=node('details');details.append(node('summary','查看本轮未附加的窗口弹幕 · '+c.omitted.length+' 条'));
+      roomLines(details,c.omitted);b.append(details);
+    }
+    if(!c.record&&c.nearby)b.append(node('small','未开启候选原文留存。'));
+  }else b.append(node('small','未记录本轮弹幕视野，无法判断筛选了哪些补充。'));
+  const d=block('03','本场记忆与上下文');
+  if(c){
+    d.append(node('p','首请求约 '+fmt(c.chars)+' 字符 · 近期对话 '+fmt(c.count)+' 轮 · 历史引文 '+t.refs.length+' 条','line'));
+    for(const i of c.recent)d.append(ref(i));
+  }
+  if(t.search.state)d.append(node('p',[label(modes,t.search.mode),label(states,t.search.state),label(reasons,t.search.reason)].join(' · '),'line'));
+  else d.append(node('small','没有检索过程记录。'));
+  for(const r of t.refs){
+    d.append(ref(r.source,'来源 #'+r.source+' · '+(r.reason||'查看原轮次')));
+    if(r.viewer)d.append(node('p',(r.speaker||'观众')+'：'+r.viewer,'line'));
+    if(r.host)d.append(node('p','主播：'+r.host,'line'));
+  }
+  const desc=[t.written==null?'':t.written?'已写入对话历史':'未写入已发历史',t.invalid?'原记录已失效':'',t.request].filter(Boolean);
+  if(desc.length)d.append(node('small',desc.join(' · ')));
+  if(t.note)d.append(node('p','归档摘录 · '+t.note,'line'));
+  for(const i of t.replaces)d.append(ref(i,'更正了 #'+i));
+  const e=block('04','表达与发送');
+  e.append(node('p','动作计划 · '+(t.action||'—'),'line'),node('small',['来源 '+(t.source||'—'),'发送 '+label(motion,t.motion),'情绪 '+(t.emotion||'—')].join(' · ')));
+  if(t.decision)e.append(node('small','动作决策 · '+t.decision));
+  const delta=ms=>ms==null?'':'动作指令比该段首包音频'+(ms<0?'早 ':'晚 ')+fmt(Math.abs(ms),' ms');
+  if(t.offset!=null)e.append(node('small',delta(t.offset)));
+  if(t.secondStatus){
+    e.append(node('p',['第二段',t.second,label(motion,t.secondStatus),t.secondReason].filter(Boolean).join(' · '),'line'));
+    if(t.secondOffset!=null)e.append(node('small',delta(t.secondOffset)));
+  }
+  const tt=t.timings;
+  e.append(grid([['模型耗时',fmt(tt.llm_s,' s')],[tt.tts_first_s==null?'语音合成':'首段合成',fmt(tt.tts_first_s??tt.tts_s,' s')],['至启动发送',fmt(tt.total_to_play_s,' s')],['原音频时长',fmt(t.audio,' s')],['已发送音频',fmt(t.sentMs,' ms')],['实际发送耗时',fmt(t.elapsed,' s')]]));
+  e.append(node('small','发送侧计时包含调度与分段等待，无法推断观众端首声、唇形或卡顿。'));
+}
+function drawRating(){
+  $('ratings').replaceChildren(...labels.map(x=>{
+    const b=node('button',x);b.setAttribute('aria-pressed',String(x===rating));
+    b.onclick=()=>{if(!busy){rating=x;drawRating();changed()}};return b;
+  }));
+}
+function updateFeedback(){
+  $('marked').textContent='已标记 '+data.turns.filter(marked).length+' 轮';
+  const items=data.turns.filter(flagged);
+  $('flagged').replaceChildren(...items.map(t=>ref(t.n,'#'+t.n+' '+saved(t).tag)));
+  if(!items.length)$('flagged').append(node('small','暂无问题标记'));
+}
+function changed(){
+  dirty=true;$('status').className='';$('status').textContent='草稿未保存';
+}
+async function save(){
+  if(busy||!active||loading)return;
+  const t=active;
+  busy=true;$('saveNote').disabled=$('tag').disabled=$('note').disabled=true;
+  try{
+    const payload={show:data.meta.key,n:t.n,status:rating,tag:$('tag').value,text:$('note').value,version:saved(t).version};
+    const res=await api('/note',payload);
+    data.feedback[t.n]=res.note;
+    dirty=false;$('status').className='';$('status').textContent='已保存 · '+when(res.note.updated);
+    if(!matches(t)){clearFilters();visible=data.turns}
+    timeline();updateFeedback();
+  }catch(e){$('status').className='error';$('status').textContent=e.message}
+  finally{busy=false;$('saveNote').disabled=$('tag').disabled=$('note').disabled=false}
+}
+function download(){
+  if(!data||busy||loading)return;
+  if(dirty){$('status').textContent='请保存当前评价后再导出。';$('saveNote').focus();return}
+  const m=data.meta;
+  const lines=['# 直播复盘 · '+(m.title||'未命名节目'),when(m.start)+' · '+label(modes,m.mode),
+    ...Array.from($('metrics').children,x=>Array.from(x.children,y=>y.textContent).join(' · ')),...data.warnings];
+  const quote=x=>'    '+String(x||'—').replace(/\r?\n/g,'\n    ');
+  for(const t of data.turns){
+    const a=saved(t);
+    lines.push('## 第 '+t.n+' 轮 · '+label(kinds,t.kind)+' · '+label(outcomes,t.status),
+      quote(mainText(t)),quote('台词：'+(t.say||'—')),
+      '现场补充 '+fmt(t.context?.selected.length)+' 条 · 历史来源 '+(t.refs.map(r=>'#'+r.source).join('、')||'—')+
+      ' · 检索 '+label(states,t.search.state)+' · 启动发送 '+fmt(t.timings.total_to_play_s,' s'),
+      quote('动作：'+(t.action||'—')+' · '+label(motion,t.motion)));
+    if(t.context)lines.push(quote('现场补充编号 '+(t.context.selected.map(x=>'#'+x.id+' '+(x.why||'')).join('、')||'无')+
+      ' · 近期轮次 '+(t.context.recent.join('、')||'无')+' · 首请求字符 '+fmt(t.context.chars)));
+    if(t.search.reason||t.errors.length)lines.push(quote([t.search.reason,...t.errors].filter(Boolean).join(' · ')));
+    if(marked(t))lines.push('**'+a.status+' · '+a.tag+'**',quote(a.text));
+  }
+  const link=node('a');link.href=URL.createObjectURL(new Blob([lines.join('\n\n')],{type:'text/markdown;charset=utf-8'}));
+  link.download='直播复盘-'+m.key.slice(0,14)+'.md';link.click();setTimeout(()=>URL.revokeObjectURL(link.href),1000);
+}
+$('tag').replaceChildren(...tags.map(s=>new Option(s,s)));
+$('tag').onchange=changed;$('note').oninput=changed;$('saveNote').onclick=save;
+$('shows').onchange=()=>load($('shows').value);
+$('refresh').onclick=()=>load(data?.meta.key||'',true);$('export').onclick=download;
+$('prev').onclick=()=>{if(allow())select(visible[visible.indexOf(active)-1]?.n)};
+$('next').onclick=()=>{if(allow())select(visible[visible.indexOf(active)+1]?.n)};
+let lastQuery='',lastFilter='all';
+function filter(){
+  if(!allow()){$('search').value=lastQuery;$('filter').value=lastFilter;return}
+  lastQuery=$('search').value;lastFilter=$('filter').value;select(active?.n)
+}
+$('search').oninput=filter;$('filter').onchange=filter;
+$('reset').onclick=()=>{if(allow()){clearFilters();select(active?.n)}};
+window.addEventListener('beforeunload',e=>{if(dirty||busy){e.preventDefault();e.returnValue=''}});
+window.addEventListener('hashchange',()=>load('',true));
+load('',true);
+</script></body></html>
