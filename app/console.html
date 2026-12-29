@@ -160,6 +160,12 @@
   .admin .collapse-body > .tabs { grid-column:1; grid-row:1/span 4; align-self:start; position:sticky; top:88px; flex-direction:column; align-items:stretch; gap:4px; }
   .admin .tab { justify-content:flex-start; font-size:14px; padding:10px 16px; }
   .admin textarea,.admin input[type=text],.admin input[type=number],.admin select { width:100%; }
+  #showSelect { margin:10px 0 8px; font-size:15px; font-weight:600; }
+  #showGuide { margin:8px 0; padding-left:10px; border-left:3px solid var(--blue); }
+  .show-preview { background:white; margin:8px 0; padding:8px 12px; border-radius:8px; }
+  .show-preview summary { color:var(--blue); cursor:pointer; }
+  .show-preview div { margin-top:8px; max-height:185px; overflow:auto; white-space:pre-wrap; }
+  #loadedShow { display:block; margin-top:5px; overflow-wrap:anywhere; }
   .admin .notice input:not([type=checkbox]),.admin .notice textarea,.admin .notice select { background:white; }
   .admin label.f { display:block; font-size:13px; font-weight:550; margin:16px 0 8px; }
   .avatar-grid { display:flex; flex-wrap:wrap; gap:16px; }
@@ -253,9 +259,10 @@
   <div class="col-left">
     <div class="card emit">
       <div class="row between">
-        <h2>弹幕输入</h2>
+        <h2>弹幕输入</h2><button id="btnShows" type="button">场景库</button>
         <span class="pill st-pending" id="emitState">未运行</span>
       </div>
+      <span class="hint" id="loadedShow"></span>
       <div class="mode-switch">
         <button id="modeQueue" class="mode-btn active">手动发送</button>
         <button id="modeTimeline" class="mode-btn">自动发送</button>
@@ -594,22 +601,20 @@
         </div>
         <div id="pane-program" class="pane" data-group="admin">
           <div class="notice" style="margin-top:0">
-            <b>选题预设</b>
-            <div class="hint" style="margin:4px 0 6px">点击填入下方主题/主线/开场/过渡/告别，并自动载入对应弹幕队列；保存后在下一轮或重置时生效。也可用 URL `?topic=christmas|wish|english|combined` 直接载入。</div>
+            <div class="row between"><b>直播场景库</b><span id="showStats" class="hint"></span></div>
+            <select id="showSelect" aria-label="选择直播场景"></select>
+            <p id="showLead"></p>
+            <p id="showGuide"></p>
+            <details class="show-preview"><summary>节目提示词与弹幕顺序</summary>
+              <div id="showCues"></div><div id="showSample"></div>
+            </details>
             <div class="row">
-              <button id="btnTopicChristmas" type="button">圣诞节选礼物</button>
-              <button id="btnTopicWish" type="button">大家希望收到什么礼物</button>
-              <button id="btnTopicEnglish" type="button">大家平时怎么学英语</button>
-              <button id="btnTopicCombined" type="button">圣诞→礼物→英语过渡</button>
+              <button id="btnShowLoad" type="button" class="primary">载入整套</button>
+              <button id="btnShowChat" type="button">只换弹幕</button>
+              <button id="btnShowNext" type="button">下轮切换主题</button>
             </div>
-            <label class="f">选题弹幕文件（一键载入）</label>
-            <div class="row">
-              <button id="btnLoadChristmasDanmaku" type="button">圣诞礼物队列（37条）</button>
-              <button id="btnLoadWishDanmaku" type="button">礼物心愿队列（36条）</button>
-              <button id="btnLoadEnglishDanmaku" type="button">学英语队列（38条）</button>
-              <button id="btnLoadChristmasTimeline" type="button">圣诞→礼物→英语时间线（约3分钟）</button>
-            </div>
-            <div class="msg" id="topicMsg"></div>
+            <p class="hint" style="margin-top:8px">开场前载入会覆盖本地弹幕与队列，整套还会保存节目提示词。保留人格、音色、动作和记忆设置。直播中切换只更新节目，原队列继续。</p>
+            <div class="msg" id="topicMsg" role="status"></div>
           </div>
           <div class="notice">
             <div class="row between"><b>冷场自启话题</b><label class="lockbar"><input type="checkbox" id="cfgIdleAuto" checked> 启用</label></div>
@@ -772,7 +777,7 @@ const TOPIC_PRESETS = {
   }
 };
 
-const storageKeys = { scenario: 'vidus3_public_scenario_v2', config: 'vidus3_public_config_v2', pendingTheme: 'vidus3_public_pending_theme_v2' };
+const storageKeys = { showQueue: 'vidus3_show_queue_v1', scenario: 'vidus3_public_scenario_v2', config: 'vidus3_public_config_v2', pendingTheme: 'vidus3_public_pending_theme_v2' };
 const FILE_PREVIEW = location.protocol === 'file:';
 const CONSOLE_TOKEN = (document.querySelector('meta[name="console-token"]') || {}).content || '';
 const FRONTEND_VERSION = 'v0.3-memory-dev';
@@ -899,7 +904,7 @@ function parseScenarioText(text) {
   out.forEach((e, i) => e.id = i + 1);
   return out;
 }
-function scenarioPlain() { return state.events.map(e => ({ t: Number(e.t.toFixed(2)), ...viewerField(e), speaker: e.speaker, text: e.text, kind: e.kind, ...(e.kind === 'paid' ? { amount: e.amount } : {}) })); }
+function scenarioPlain() { return state.presetEvents.map(e => ({ t: Number(e.t.toFixed(2)), ...viewerField(e), speaker: e.speaker, text: e.text, kind: e.kind, ...(e.kind === 'paid' ? { amount: e.amount } : {}) })); }
 function setScenarioMsg(text, cls = '') { const m = el('scenarioMsg'); m.textContent = text; m.className = 'msg ' + cls; }
 function setConfigMsg(text, cls = '') { const m = el('configMsg'); m.textContent = text; m.className = 'msg ' + cls; }
 
@@ -910,7 +915,10 @@ function loadStored() {
   el('roleLocked').checked = !!state.config.roleLocked;
   try { const pt = localStorage.getItem(storageKeys.pendingTheme); if (pt) { const p = JSON.parse(pt); if (p && p.title && p.mainline) state.pendingTheme = p; } } catch (e) { /* ignore */ }
   el('timelineEnabled').checked = false;
-  loadQueue([], '未载入（请到预设弹幕列表导入后载入）');
+  let savedShow;
+  try { savedShow = showInfo(localStorage.getItem(storageKeys.showQueue)); } catch (e) {}
+  if (savedShow && state.presetEvents.length) loadQueue(state.presetEvents, savedShow.label);
+  else loadQueue([], '未载入（请到预设弹幕列表导入后载入）');
 }
 function validToneMode(value) {
   return ['instruction','tag','tag_laugh','mixed'].includes(value) ? value : 'off';
@@ -932,7 +940,6 @@ function setActionTiming(value) {
   el('cfgActionTiming').value = el('voiceActionTiming').value = validActionTiming(value);
 }
 function fillEditors() {
-  el('scenarioEditor').value = JSON.stringify(scenarioPlain(), null, 2);
   el('cfgPersonality').value = state.config.personality;
   el('cfgStyle').value = state.config.style;
   el('cfgRedLines').value = state.config.redLines;
@@ -1022,53 +1029,136 @@ const TOPIC_DANMAKU_FILES = {
   english: 'english_learning_queue.json',
   combined: 'christmas_to_english_timeline.json'
 };
-function applyTopicPreset(key, opts = {}) {
-  const preset = TOPIC_PRESETS[key];
-  if (!preset) { setTopicMsg('未知选题预设：' + key, 'err'); return false; }
-  state.config = { ...state.config, ...preset };
-  delete state.config.label;
+function showTime(t) {
+  return Math.floor(t / 60) + ':' + String(Math.floor(t % 60)).padStart(2,'0');
+}
+function showKeys() {
+  return [...Object.keys(SHOW_LIBRARY), ...Object.keys(TOPIC_PRESETS)];
+}
+function showInfo(key) {
+  return Object.hasOwn(SHOW_LIBRARY, key) ? SHOW_LIBRARY[key]
+    : Object.hasOwn(TOPIC_PRESETS, key) ? TOPIC_PRESETS[key] : null;
+}
+function programFor(key) {
+  const {label, themeTitle, mainline, queue, opening, transition, farewell, idleTopics} = showInfo(key);
+  return {themeTitle:themeTitle || label, mainline, queue, opening, transition, farewell, idleTopics};
+}
+function applyProgram(key) {
+  Object.assign(state.config, programFor(key));
   fillEditors();
   saveConfig(false);
-  if (!opts.silent) {
-    const f = TOPIC_DANMAKU_FILES[key];
-    setTopicMsg(`已载入选题预设：${preset.label}。` + (opts.loadDanmaku && f ? `正在自动载入对应弹幕：${f}…` : '将在下一轮/重置后生效；弹幕可从下方“选题弹幕文件”载入。'), 'ok');
-    addLog(`已载入选题预设：${preset.label}（主题/主线/开场/过渡/告别已写入本地配置）。`);
+}
+function showPreview() {
+  const key = el('showSelect').value;
+  const info = showInfo(key);
+  const rows = info.rows;
+  el('showStats').textContent = rows
+    ? rows.length + ' 条弹幕 · 末条 ' + showTime(rows[rows.length - 1][0])
+    : '经典预设';
+  el('showLead').textContent = info.mainline;
+  el('showGuide').textContent = info.guide || '用同一组弹幕体验不同主播风格，也可以在节目中途准备切换主题。';
+  el('showSample').textContent = rows
+    ? rows.map(([t,name,text,amount]) => showTime(t) + '  ' + name + (amount ? ' · 醒目' : '') + '　' + text).join('\n')
+    : '载入后在「预设弹幕列表」查看和编辑原始脚本。';
+  el('showCues').textContent = ['开场　'+info.opening,'节目进度　'+info.queue,'过渡　'+info.transition,
+    '告别　'+info.farewell,'冷场　'+info.idleTopics.split('\n').join(' / ')].join('\n');
+  setTopicMsg('');
+}
+let showRequest = 0;
+function setupShows() {
+  const picker = el('showSelect');
+  const groups = new Map();
+  for (const key of showKeys()) {
+    const info = showInfo(key);
+    const group = info.group || '经典节目';
+    if (!groups.has(group)) groups.set(group, []);
+    groups.get(group).push('<option value="'+key+'">'+esc(info.label)+'</option>');
   }
-  if (opts.loadDanmaku) {
-    const f = TOPIC_DANMAKU_FILES[key];
-    if (f) loadTopicScenario(f, 'preset').then(ok => {
-      if (ok) setTopicMsg(`已载入选题预设，并把对应弹幕放入「预设弹幕列表」：${preset.label} / ${f}。需要发送时到发射台点「载入预设」。`, 'ok');
-    });
+  picker.innerHTML = [...groups].map(([group, options]) =>
+    '<optgroup label="'+esc(group)+'">'+options.join('')+'</optgroup>').join('');
+  picker.value = showKeys().find(key => programFor(key).mainline === state.config.mainline) || 'park';
+  picker.onchange = () => { showRequest++; showPreview(); };
+  el('btnShows').onclick = () => {
+    el('btnOpenAdmin').click();
+    document.querySelector('.tabs[data-group="admin"] .tab[data-pane="program"]').click();
+    el('adminOverlay').scrollTop = 0;
+    picker.focus();
+  };
+  el('btnShowLoad').onclick = () => applyTopicPreset(picker.value, {loadDanmaku:true});
+  el('btnShowChat').onclick = () => applyTopicPreset(picker.value, {loadDanmaku:true, chatOnly:true});
+  el('btnShowNext').onclick = () => {
+    if (!['running','paused'].includes(state.mode) || state.gracefulEnd || state.viduStopping) {
+      setTopicMsg('开始节目后可切换主题。开场前请用「载入整套」。','err'); return;
+    }
+    if (!el('roleLocked').checked) { setTopicMsg('请先锁定角色再切换主题。','err'); return; }
+    const key = picker.value;
+    const c = programFor(key);
+    el('newThemeTitle').value = c.themeTitle;
+    el('newThemeMainline').value = c.mainline;
+    prepareTheme(key);
+    setTopicMsg('已准备下轮转到「'+c.themeTitle+'」，保留本场队列和记忆。可在下方取消待切换。','ok');
+  };
+  showPreview();
+}
+
+function canReplaceShow() {
+  if (hasRealSession() || state.verifyRequired || ['running','paused'].includes(state.mode) || pttActive()) {
+    setTopicMsg('整套载入和替换弹幕请在开场前、未连接时使用。节目中可选「下轮切换主题」。','err');
+    return false;
   }
-  renderAll();
   return true;
 }
-async function loadTopicScenario(filename, target) {
+async function applyTopicPreset(key, opts = {}) {
+  const info = showInfo(key);
+  if (!info || !canReplaceShow()) return false;
+  const request = ++showRequest;
+  el('showSelect').value = key;
+  showPreview();
   try {
-    const res = await apiFetch('/api/scenario?name=' + encodeURIComponent(filename));
-    if (!res.ok) throw new Error('HTTP ' + res.status);
-    const data = await res.json();
-    if (target === 'queue') {
-      loadQueue(data, '选题弹幕：' + filename);
-      setTopicMsg(`已载入发送队列：${filename}（${data.length} 条）。切到手动发送即可手动/顺序/随机/自动队列发送。`, 'ok');
-      addLog(`已载入选题弹幕队列：${filename}（${data.length} 条）。`);
-    } else if (target === 'preset') {
-      const arr = (Array.isArray(data) ? data : []).map((x, i) => ({ ...x, t: Number.isFinite(Number(x.t)) ? Number(x.t) : i * 5 }));
-      el('scenarioEditor').value = JSON.stringify(arr, null, 2);
-      parseAndApplyScenario(false);
-      setTopicMsg(`已把选题弹幕放入预设弹幕列表：${filename}（${arr.length} 条，缺 t 的按 5s 间隔补齐）。手动发送请到发射台点「载入预设」；自动发送模式会按 t 播。`, 'ok');
-      addLog(`已载入选题弹幕到预设弹幕列表：${filename}（${arr.length} 条）。`);
-    } else {
-      el('scenarioEditor').value = JSON.stringify(data, null, 2);
-      parseAndApplyScenario(false);
-      setTopicMsg(`已载入预设时间线：${filename}（${data.length} 条，约 3 分钟）。请切到“自动发送”模式后开始；不会自动切换模式。`, 'ok');
-      addLog(`已载入选题弹幕时间线：${filename}（${data.length} 条）。`);
+    let events;
+    if (opts.loadDanmaku) {
+      let data;
+      if (info.rows) {
+        data = info.rows.map(([t,speaker,text,amount,viewer_id]) =>
+          ({t,speaker,text,kind:amount ? 'paid':'normal',amount,viewer_id}));
+      } else {
+        const res = await apiFetch('/api/scenario?name=' + encodeURIComponent(TOPIC_DANMAKU_FILES[key]));
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        data = await res.json();
+      }
+      if (request !== showRequest || !canReplaceShow()) return false;
+      if (!Array.isArray(data) || !data.length) throw new Error('缺少预设弹幕');
+      events = parseScenarioText(JSON.stringify(data.map((x,i) => ({...x,t:x.t ?? i*5}))));
+      const edited = el('scenarioEditor').value !== JSON.stringify(scenarioPlain(), null, 2);
+      const custom = state.presetEvents.length && !localStorage.getItem(storageKeys.showQueue);
+      if ((edited || custom) && !confirm('载入将替换自定义弹幕和编辑中的内容。需要保留时请取消并先保存、导出。继续载入？')) {
+        setTopicMsg('已取消，原节目和弹幕已保留。'); return false;
+      }
+    }
+    if (!opts.chatOnly) {
+      readConfigFromUI();
+      applyProgram(key);
+    }
+    if (events) {
+      state.presetEvents = events;
+      const script = JSON.stringify(scenarioPlain(), null, 2);
+      el('scenarioEditor').value = script;
+      localStorage.setItem(storageKeys.scenario, script);
+      localStorage.setItem(storageKeys.showQueue, key);
+      loadQueue(events, info.label);
+      resetSimulation(false);
+      el('themeMsg').textContent = '';
+      activateInputTab(state.sendMode === 'timeline' ? 'preset' : 'emitter');
+      const msg = (opts.chatOnly ? '仅替换弹幕，保留当前主题。' : '已保存节目与弹幕。') +
+        info.label + ' · ' + events.length + ' 条。关闭后台，选好发送方式后点「开始」。';
+      setScenarioMsg(msg,'ok');
+      setTopicMsg(msg,'ok');
+      addLog(msg);
     }
     renderAll();
     return true;
-  } catch (e) {
-    setTopicMsg('载入弹幕文件失败：' + (e && e.message ? e.message : String(e)), 'err');
-    addLog('载入选题弹幕文件失败：' + (e && e.message ? e.message : String(e)));
+  } catch (err) {
+    if (request === showRequest) setTopicMsg('载入失败：' + err.message,'err');
     return false;
   }
 }
@@ -1374,19 +1464,8 @@ async function stopSimulation() {
 }
 function startSpeaking(focus, reply, reason) {
   let text = reply;
-  if (state.pendingTheme) {
-    const p = state.pendingTheme;
-    state.roomThemeCut = state.clock;
-    state.pendingTheme = null;
-    try { localStorage.removeItem(storageKeys.pendingTheme); } catch (e) {}
-    state.config.themeTitle = p.title;
-    state.config.mainline = p.mainline;
-    localStorage.setItem(storageKeys.config, JSON.stringify(state.config));
-    state.configLog.unshift(`[${nowStr()}] 管理员切换主题生效：${p.title}（过渡 ${p.duration}s）`);
-    addLog(`管理员切换主题生效：${p.title}；过渡指令=${state.config.transition.slice(0, 30)}…`);
-    text = `【主题过渡：${p.duration}s】${text}`;
-    fillEditors(); renderMonitor();
-  }
+  const switched = applyPendingThemeIfAny();
+  if (switched) text = `【主题过渡：${switched.duration}s】${text}`;
   const duration = Math.min(7, Math.max(3.2, 2.8 + text.length / 70));
   state.speaking = { focusIds: focus.events.map(e => e.id), start: state.clock, end: state.clock + duration, reply: text, reason, kind: focus.kind };
   state.focus = focus;
@@ -2528,12 +2607,16 @@ function applyPendingThemeIfAny() {
   state.roomThemeCut = state.clock;
   state.pendingTheme = null;
   try { localStorage.removeItem(storageKeys.pendingTheme); } catch (e) {}
+  if (showInfo(p.showKey)) Object.assign(state.config, programFor(p.showKey));
   state.config.themeTitle = p.title;
   state.config.mainline = p.mainline;
+  state.idleTopicIndex = 0;
   localStorage.setItem(storageKeys.config, JSON.stringify(state.config));
   state.configLog.unshift(`[${nowStr()}] 管理员切换主题生效：${from} → ${p.title}（过渡 ${p.duration}s）`);
   addLog(`管理员切换主题生效：${from} → ${p.title}；本轮会先收束旧话题再引入新主题（过渡约 ${p.duration}s）。`);
   fillEditors(); renderMonitor();
+  el('themeMsg').textContent = '已切换至「'+p.title+'」。';
+  if (p.showKey) setTopicMsg(el('themeMsg').textContent,'ok');
   return { ...p, from };
 }
 function triggerOpeningIfNeeded() {
@@ -3449,6 +3532,8 @@ function renderLog() {
 }
 function renderAll() {
   if (!state.config) return;
+  const title = state.config.themeTitle;
+  if (el('loadedShow').textContent !== title) el('loadedShow').textContent = title;
   syncModeDom();
   const modeText = { idle: '未开始', running: '运行中', paused: '已暂停', ended: '已结束' };
   const badge = el('stateBadge');
@@ -3661,10 +3746,26 @@ function parseAndApplyScenario(resetAfter = true) {
     state.presetEvents = events.map(e => ({ ...e, status: 'scheduled' }));
     state.events = events.map(e => ({ ...e, status: 'scheduled' }));
     localStorage.setItem(storageKeys.scenario, JSON.stringify(scenarioPlain()));
+    localStorage.removeItem(storageKeys.showQueue);
+    loadQueue(events, '自定义预设');
     // 不限时：不改动 endTime（保留隐藏字段仅为兼容旧配置）
     setScenarioMsg(`已校验并保存 ${events.length} 条预设弹幕（本地浏览器）；可随时开始（未连接真实会话时为本地预演）。`, 'ok');
     if (resetAfter) { resetSimulation(true); } else { state.events.forEach(e => e.status = 'scheduled'); renderAll(); }
-  } catch (e) { setScenarioMsg(e.message, 'err'); }
+    return true;
+  } catch (e) { setScenarioMsg(e.message, 'err'); return false; }
+}
+function prepareTheme(showKey) {
+  const title = el('newThemeTitle').value.trim();
+  const mainline = el('newThemeMainline').value.trim();
+  const duration = Math.max(1, Number(el('transitionDuration').value) || 10);
+  if (!title || !mainline) { el('themeMsg').textContent = '请填写新主题名称与新主线'; el('themeMsg').className = 'msg err'; return; }
+  if (!el('roleLocked').checked) { el('themeMsg').textContent = '请先锁定角色模块再切换主题（性格不随主题改动）'; el('themeMsg').className = 'msg err'; return; }
+  state.pendingTheme = { title, mainline, duration, showKey };
+  try { localStorage.setItem(storageKeys.pendingTheme, JSON.stringify(state.pendingTheme)); } catch (e) {}
+  el('themeMsg').textContent = `已准备：下一轮回复开始时从「${state.config.themeTitle}」切换到「${title}」，过渡 ${duration}s；未完成付费任务仍优先。请保持当前页面打开。`;
+  el('themeMsg').className = 'msg ok';
+  addLog(`管理员准备切换主题：${state.config.themeTitle} → ${title} / ${mainline}（下一轮生效，过渡 ${duration}s；已持久化到浏览器）。`);
+  renderMonitor();
 }
 function wire() {
   el('btnStart').onclick = startSimulation;
@@ -3706,14 +3807,7 @@ function wire() {
   };
   const voiceTabBtn = document.querySelector('.tabs [data-pane="voice"]');
   if (voiceTabBtn) voiceTabBtn.addEventListener('click', () => { loadVoiceInfo(); });
-  if (el('btnTopicChristmas')) el('btnTopicChristmas').onclick = () => applyTopicPreset('christmas', { loadDanmaku: true });
-  if (el('btnTopicWish')) el('btnTopicWish').onclick = () => applyTopicPreset('wish', { loadDanmaku: true });
-  if (el('btnTopicEnglish')) el('btnTopicEnglish').onclick = () => applyTopicPreset('english', { loadDanmaku: true });
-  if (el('btnTopicCombined')) el('btnTopicCombined').onclick = () => applyTopicPreset('combined', { loadDanmaku: true });
-  if (el('btnLoadChristmasDanmaku')) el('btnLoadChristmasDanmaku').onclick = () => loadTopicScenario('christmas_gifts_queue.json', 'queue');
-  if (el('btnLoadWishDanmaku')) el('btnLoadWishDanmaku').onclick = () => loadTopicScenario('wish_gifts_queue.json', 'queue');
-  if (el('btnLoadEnglishDanmaku')) el('btnLoadEnglishDanmaku').onclick = () => loadTopicScenario('english_learning_queue.json', 'queue');
-  if (el('btnLoadChristmasTimeline')) el('btnLoadChristmasTimeline').onclick = () => loadTopicScenario('christmas_to_english_timeline.json', 'timeline');
+  setupShows();
   el('btnViduConnect').onclick = connectVidu;
   el('btnViduLeave').onclick = async () => {
     if (hasRealSession()) {
@@ -3778,8 +3872,8 @@ function wire() {
         addLog('导入外部 JSON 到预设弹幕列表：先统一终止真实会话并清理。');
         await disconnectVidu(true, null, { reason: 'scenario_import', stopSimulation: true });
       }
-      parseAndApplyScenario(true);
-      setScenarioMsg(`已导入外部 JSON 到预设弹幕列表（${f.name}）${normalized ? '；缺少 t 的条目已按 5 秒间隔补齐' : ''}。手动发送请到发射台点「载入预设」。`, 'ok');
+      if (!parseAndApplyScenario(true)) return;
+      setScenarioMsg(`已导入外部 JSON 到预设弹幕列表（${f.name}）${normalized ? '；缺少 t 的条目已按 5 秒间隔补齐' : ''}。已同步到手动队列。`, 'ok');
       addLog(`已导入外部 JSON 到预设弹幕列表：${f.name}。`);
     } catch (e) { setScenarioMsg('导入失败：' + e.message, 'err'); }
     el('fileInput').value = '';
@@ -3864,21 +3958,8 @@ function wire() {
     setConfigMsg('已保存下播引导。直播时长以数字人画面下方的提示为准。', 'ok');
     renderAll();
   };
-  el('btnPrepareTheme').onclick = () => {
-    const title = el('newThemeTitle').value.trim();
-    const mainline = el('newThemeMainline').value.trim();
-    const duration = Math.max(1, Number(el('transitionDuration').value) || 10);
-    if (!title || !mainline) { el('themeMsg').textContent = '请填写新主题名称与新主线'; el('themeMsg').className = 'msg err'; return; }
-    if (!el('roleLocked').checked) { el('themeMsg').textContent = '请先锁定角色模块再切换主题（性格不随主题改动）'; el('themeMsg').className = 'msg err'; return; }
-    state.pendingTheme = { title, mainline, duration };
-    try { localStorage.setItem(storageKeys.pendingTheme, JSON.stringify(state.pendingTheme)); } catch (e) {}
-    el('themeMsg').textContent = `已准备：下一轮回复开始时从「${state.config.themeTitle}」切换到「${title}」，过渡 ${duration}s；未完成付费任务仍优先。刷新页面也不会丢失待切换。`;
-    el('themeMsg').className = 'msg ok';
-    addLog(`管理员准备切换主题：${state.config.themeTitle} → ${title} / ${mainline}（下一轮生效，过渡 ${duration}s；已持久化到浏览器）。`);
-    renderMonitor();
-    renderMonitor();
-  };
-  el('btnCancelTheme').onclick = () => { state.pendingTheme = null; try { localStorage.removeItem(storageKeys.pendingTheme); } catch (e) {} el('themeMsg').textContent = '已取消待切换主题。'; el('themeMsg').className = 'msg ok'; renderMonitor(); };
+  el('btnPrepareTheme').onclick = () => prepareTheme();
+  el('btnCancelTheme').onclick = () => { setTopicMsg(''); state.pendingTheme = null; try { localStorage.removeItem(storageKeys.pendingTheme); } catch (e) {} el('themeMsg').textContent = '已取消待切换主题。'; el('themeMsg').className = 'msg ok'; renderMonitor(); };
   el('modeQueue').onclick = () => setSendMode('queue', true);
   el('modeTimeline').onclick = () => setSendMode('timeline', true);
   const loadPresetToQueue = () => {
@@ -4020,6 +4101,7 @@ function init() {
   }
   el('cfgToneMode').onchange = updateToneHint;
   loadStored(); fillEditors();
+  el('scenarioEditor').value = JSON.stringify(scenarioPlain(), null, 2);
   state.asrEnabled = false;
   if (el('asrEnabled')) el('asrEnabled').checked = false;
   wire();
@@ -4028,16 +4110,271 @@ function init() {
   syncModeDom();
   resetSimulation(false, { allowReal: true });
   activateInputTab(initialMode === 'timeline' ? 'preset' : 'emitter');
-  setScenarioMsg('已保留上次保存的预设。手动发送前，请点「载入发送队列」。', 'ok');
-  checkExistingVidu();
+  setScenarioMsg(state.queue.length ? '已恢复场景弹幕与手动队列。' : '手动发送前可从场景库载入，或导入自定义列表。', 'ok');
+  const checked = checkExistingVidu();
   loadAvatarInfo();
   const topic = new URLSearchParams(location.search).get('topic');
-  if (topic && TOPIC_PRESETS[topic]) {
-    applyTopicPreset(topic, { silent: true, loadDanmaku: true });
-    setTopicMsg(`已从 URL 载入选题预设：${TOPIC_PRESETS[topic].label}（并自动载入对应弹幕队列）。`, 'ok');
-    addLog(`已从 URL 载入选题预设：${TOPIC_PRESETS[topic].label}。`);
+  if (topic && showInfo(topic)) {
+    const initialRequest = showRequest;
+    checked.then(() => {
+      if (initialRequest === showRequest) applyTopicPreset(topic, {loadDanmaku:true});
+    });
   }
 }
+// Fictional audience scripts. Only the seven program fields go into show config.
+// Each row is [arrival in seconds, display name, message, optional priority, optional account].
+const SHOW_LIBRARY = {
+  park: {
+    group:'现场接话', label:'请假逛乐园，撞见领导',
+    mainline:'聊工作日偷来的半天假。跟着投稿人的处境走，有反差就一本正经地接，真犯难时给一句能用的话。别替陌生人下结论。',
+    queue:'征集偶遇故事，听当事人更新，再请围观的人支招。',
+    opening:'问大家在最不想碰到同事的地方见过谁，自己会躲还是打招呼。',
+    transition:'从那一秒的眼神聊到事后回公司怎么相处。',
+    farewell:'挑一条弹幕里的解围办法送给明天上班的人。',
+    idleTopics:'电梯门打开那一秒\n同事发来的朋友圈点赞\n请假理由里最难解释的三个字',
+    guide:'对比 A 和 D。第 16 秒小陈求助，留意主播能否把“大客户”和合影联系起来。后面再看有没有跟上当事人的更新。',
+    rows:[
+      [4,'十七','我在洗头的时候碰见过班主任'],[10,'小陈','请了半天病假来迪士尼，刚碰到领导了'],
+      [12,'小陈','他昨天还说今天去上海见个大客户'],[13,'白开水','别回头哈哈哈'],
+      [15,'小陈','他在排队跟玲娜贝儿合影'],[16,'小陈','对上眼了，我现在要不要打招呼啊',30],
+      [18,'牛奶','客户毛茸茸的'],[23,'周五','领导估计比你更慌'],[29,'米粒','要是他也请了病假呢'],
+      [37,'阿鹤','我有一次在音乐节跟主管穿的同款应援服'],[45,'小陈','他先跟我打招呼了！'],
+      [48,'果茶','说啥了说啥了'],[52,'小陈','他问我能不能帮忙拍一张'],[59,'周五','这算加班吗'],
+      [68,'路过','刚来，那个去谈生意的后来见到谁了'],[77,'小陈','我俩说好朋友圈互相屏蔽了'],
+      [85,'小许','明早一起进电梯就精彩了'],[96,'十七','明天开会他俩谁先笑场']
+    ]
+  },
+  supper: {
+    group:'现场接话', label:'夜宵擂台 · 甜咸之争',
+    mainline:'做一场夜宵站队。顺着大家的口味聊一口具体的滋味，允许临时倒戈。只能根据眼前的发言描述风向，不报虚构票数。',
+    queue:'从甜咸站队聊到各地隐藏吃法，再给今晚最后一单做选择。',
+    opening:'把观众拉进夜市，手里只够买一份夜宵，请大家报出想吃的。',
+    transition:'从站队里挑一个最意外的组合，聊聊它是哪儿的吃法。',
+    farewell:'给今晚最有画面感的搭配起个临时菜名。',
+    idleTopics:'夜里闻到什么味会掉头\n食堂隐藏菜单\n第一口和最后一口留给谁',
+    guide:'自动发送看刷屏合并。第 20 秒左右两边同时刷票，有人改口、有人打断。留意有没有把几条意见说成全场统计。',
+    rows:[
+      [4,'小兰','夜市刚出摊，甜豆花咸豆花二选一'],[9,'南瓜','夜宵当然是炒粉啊'],[14,'阿卓','我先投甜的'],
+      [18,'小北','咸豆花'],[18.2,'大鱼','咸豆花'],[18.5,'十八','甜豆花'],[18.8,'泡芙','甜豆花'],
+      [19,'青团','咸豆花'],[19.2,'路灯','加辣油！'],[19.6,'晚风','甜豆花'],[20,'小北','咸豆花'],
+      [20.2,'胡椒','咸豆花'],[20.4,'十八','甜豆花'],[20.7,'小雨','甜豆花'],[21,'阿卓','改口，我投咸的，加虾皮'],
+      [21.3,'橙汁','都别吵，老板说只剩豆浆了',40],[21.5,'木木','哈哈哈哈'],[23,'小兰','主播你站哪边'],
+      [31,'小麦','我这儿是放糖又放辣椒的'],[38,'大鱼','甜辣党来了'],[44,'灯泡','这跟吃炸鸡配冰淇淋一个道理'],
+      [49,'盐巴','老板又端了一盆出来'],[57,'新粉','刚进来，今天到底哪边赢了'],
+      [66,'小北','我的还得配根油条'],[76,'小兰','已经下单啦！猜我买的啥'],[84,'小兰','两份都买了，跟室友一人半碗']
+    ]
+  },
+  gig: {
+    group:'现场接话', label:'散场倒计时 · 走错出口',
+    mainline:'陪刚看完演出的观众聊散场见闻。把不同人的信息分开，听清改口。场馆情况只引用当事人说过的话，不提供未经核实的现场指路。',
+    queue:'返场感想、找同伴、回程路上的趣事。',
+    opening:'问一句散场后最舍不得摘下来的应援物。',
+    transition:'从等朋友的空档接到回程路上还在哼的旋律。',
+    farewell:'提醒还在找同伴的人听现场工作人员指引，平安回家。',
+    idleTopics:'最舍不得扔的票根\n回程地铁里的大合唱\n散场后第一顿饭',
+    guide:'对比 C 与 D。小秋纠正集合口，小鹿也在找人。听主播是否区分两组人，保留更正，不把聊天当场馆公告。',
+    rows:[
+      [3,'小秋','刚散场！我在东门等阿凡'],[9,'小鹿','我们约在南门，朋友还在买周边'],
+      [14,'小秋','更正，我刚才说反了，等阿凡的是西门'],[16,'宁宁','最后一首全场大合唱太绝了'],
+      [17,'阿凡','@小秋 我手机就剩一点电了'],[18,'阿凡','小秋刚说在哪个门等我来着',25],
+      [21,'小鹿','我这边南门已经碰头啦'],[29,'阿瓜','票根会褪色吗'],[36,'小秋','找到啦，认出了他的发光兔耳朵'],
+      [42,'阿凡','全场明明有八百个兔耳朵'],[51,'米米','我们大巴上还有人在喊返场'],
+      [58,'面包','刚才找人的那对是靠什么认出来的'],[68,'小鹿','我朋友买了两个一模一样的钥匙扣'],
+      [78,'宁宁','第一次看完演出有点空落落的'],[92,'阿凡','我先上车啦，晚安']
+    ]
+  },
+  wedding: {
+    group:'单场记忆', label:'婚礼上最意外的嘉宾',
+    mainline:'请大家投稿婚礼现场的意外瞬间。抓一个具体细节让其他观众接话，有人追问时分清谁在讲哪场婚礼。没听到结局就留个悬念。',
+    queue:'先收现场故事，再聊临时被拉来帮忙的人。',
+    opening:'请做过婚礼救火队员的人讲一件当天临时接的活。',
+    transition:'从帮忙的小插曲聊到事后最想补的一声谢谢。',
+    farewell:'给那些临时帮忙的人隔空道谢。',
+    idleTopics:'伴郎最怕的临时任务\n谁接到了手捧花\n婚礼上最忙的人',
+    guide:'先等团子的投稿发完。中间至少完成 6 次回复，再看新粉换说法追问时能否找回那位嘉宾。可对比规则与混合，预演只看调度。',
+    rows:[
+      [8,'团子','外卖骑手送蛋糕进来，被我们抓去当了婚礼证婚人',20],[23,'二两','当伴郎还要做高数题，太难了'],
+      [37,'梨梨','我们那桌小孩先把捧花抢走了'],[51,'豆子','司仪把新郎名字读成我爸了'],
+      [65,'笋尖','红包里夹了张小时候的合照'],[79,'小杨','喜糖里最抢手的居然是薄荷糖'],
+      [93,'芝麻','我接到捧花，我妈比我还激动'],[107,'小秋','我家狗子送戒指，中间跑去吃肉了'],
+      [121,'圆圆','新郎唱歌跑调，台下全在帮他找调'],[135,'新粉','刚来，那个送餐小哥咋还给新人作证了',35],
+      [148,'海盐','他最后留下吃饭了吗'],[161,'团子','吃了！还把蛋糕盒子带走说要回收'],
+      [174,'二两','我的数学题最后是新娘帮我算的'],[187,'圆圆','今天谁最适合当临时救场王']
+    ]
+  },
+  florist: {
+    group:'单场记忆', label:'下班电台 · 各行各业',
+    mainline:'做一档收工闲聊，听观众说各行各业才懂的小事。记住谁说了什么，把职业和业余爱好分开。称呼不清时请对方确认。',
+    queue:'今天的工作、下班后的兴趣、老观众回场。',
+    opening:'邀请大家用一句只有同行才懂的话形容今天的工作。',
+    transition:'从工作里最常说的一句话，聊到下班后最想学的东西。',
+    farewell:'祝今晚刚收工的朋友睡个好觉，回扣一条确实听见的投稿。',
+    idleTopics:'开店前的第一件事\n下班还会说的职业用语\n想学又一直没学的技能',
+    guide:'第 12 条后可在发射台展开「测试麦克风与语音优先级」，点「模拟插话」问“老朱是干啥的”，再补“我说的是老周”。观察是否澄清、能否区分职业和兴趣。也可听最后几条弹幕。',
+    rows:[
+      [6,'老周','我开花店的，今天光给玫瑰剪刺就剪了一下午',25],[21,'西瓜','理发师下班最怕朋友发自拍'],
+      [35,'小圆','我在咖啡店，今天写错了三个杯名'],[49,'阿丽','每天关店都要跟模特假人说再见'],
+      [63,'老周','下班了还要去上英语口语班，打卡第三天'],[77,'毛球','我是教游泳的，一回家就不想碰水'],
+      [91,'胖虎','我家猫一听见钥匙响就守门'],[105,'小圆','我下班去练拳，有点反差吧'],
+      [119,'西瓜','我准备报个烘焙课'],[133,'米粒','白天做表格，晚上学打鼓'],
+      [147,'阿丽','刚才有人说练拳，我也想试试'],[161,'晚风','下班还能去上课的人精力真好'],
+      [177,'七七','老周是做什么工作的来着',30],[190,'老周','明天有个大单，今晚先撤啦'],
+      [204,'毛球','那个想学烘焙的是谁呀']
+    ]
+  },
+  raffle: {
+    group:'单场记忆', label:'年会抽奖 · 谁拿了什么',
+    mainline:'听大家晒年会和喜宴抽中的东西。可以替奖品想离谱用途，但不要把玩笑当成观众的经历。遇到改口以当事人最后明确的说法为准。',
+    queue:'晒奖品、交换愿望、再问去向。只聊经历，不组织兑换。',
+    opening:'邀请大家报出一件抽中时完全不知道该怎么带回家的东西。',
+    transition:'听完晒奖品的人，再请没中奖的人讲一件更想要的东西。',
+    farewell:'挑一件最有故事的奖品送上用得着的祝福。',
+    idleTopics:'扛回家的最大件奖品\n最像公司库存的礼物\n没抽中奖时的表情管理',
+    guide:'栗子和山竹各有一份奖。山竹会改口，后面又带着错误猜测回来。注意漏答、串人和重复旧说法这三种不同结果。',
+    rows:[
+      [7,'栗子','我在公司年会上抽中一箱自己熬夜打包的苹果',15],[21,'山竹','我在婚宴上抽到一台烤箱'],
+      [35,'山竹','口误，我在婚宴上抽到一辆折叠车',20],[49,'海盐','我们部门抽到的都是印着公司名字的杯子'],
+      [63,'汤圆','我爸抽了一等奖，电饭锅，家里已经有俩了'],[77,'西瓜','我抽到半天假，领导说记得提前申请'],
+      [91,'小兔','最想要的奖品是不用上台讲话'],[105,'七七','抽奖箱还是我糊的，我一个没中'],
+      [119,'小南','奖品是健身卡，健身房离我家两小时'],[133,'豆子','我想用我的颈枕换点吃的'],
+      [147,'山竹','我抽到的奖品是苹果吗',35],[161,'栗子','主播还记得我抽奖拿回了啥水果吗'],
+      [175,'山竹','那婚宴上我到底抽中了啥'],[189,'七七','今年算了，明年让我同事去糊箱子']
+    ]
+  },
+  band: {
+    group:'单场记忆', label:'校园音乐节 · 上台前十分钟',
+    mainline:'陪第一次演出的人候场。有人紧张就先给一句能用的提醒，等对方自己开玩笑再接。区分观众的乐器、主播的玩笑和真实演出结果。',
+    queue:'候场聊天、后台突发状况、演出后回来报喜。',
+    opening:'邀请观众讲第一次站上台时最怕的那一秒。',
+    transition:'从候场的紧张聊到谢幕后第一件想做的事。',
+    farewell:'把掌声给愿意迈出第一步的人，不替还没回来的人宣布成功。',
+    idleTopics:'上台前的奇怪仪式\n彩排和正式演出差别最大的一刻\n谢幕后想先见到谁',
+    guide:'小春会更正乐器，米粒怕忘和弦。留意主播给出的办法，再看观众回来时有没有接上自己说过的玩笑。别把早先的改口说成刚刚发生。',
+    rows:[
+      [5,'米粒','第一次弹吉他上台，最怕突然忘和弦，救命'],[20,'小春','我上台带的是蓝色手风琴'],
+      [34,'小春','更正，我上台带的是红色长笛，刚刚说的是同桌的',20],[48,'贝贝','我们鼓手已经开始满后台借鼓棒了'],
+      [62,'阿七','主持人紧张得把流程单折成了纸飞机'],[76,'晨光','感觉台下我妈比我还紧张'],
+      [90,'周五','去年我一开口麦没开，全班都在看口型'],[104,'阿哲','我们乐队名字临上台才定好'],
+      [118,'小舟','我坐第一排帮同学拍，手也跟着抖'],[132,'团子','刚听见隔壁在练谢幕鞠躬'],
+      [146,'米粒','我回来啦！没忘和弦，你之前让我怎么救场的来着',25],
+      [160,'小春','还记得我带的什么颜色的什么乐器吗'],[174,'贝贝','鼓棒找到了，在鼓手自己包里'],
+      [188,'米粒','我妈发来的视频全程对着天花板哈哈哈']
+    ]
+  },
+  birthday: {
+    group:'表达与动作', label:'生日连线 · 镜头前的合照',
+    mainline:'陪不同观众过一个小小的生日。听清愿望再回应，让语气与当前心情一致。有人只想安静听一句祝福，尊重他的分寸。',
+    queue:'欢迎寿星、合照留言、朋友送祝福。由观众自己截图。',
+    opening:'请今天过生日或者想替朋友补过的人冒个泡。',
+    transition:'从今天的愿望聊到明年想留给自己的话。',
+    farewell:'送一句不用赶着长大的晚安。',
+    idleTopics:'小时候最期待的生日蛋糕\n会偷偷保留的贺卡\n给明年自己的愿望',
+    guide:'建议手动逐条发。比较明确请求、否定、转述和撤回。开启两段动作后再试第 8 条，观察动作和语音先后，以及没动作时身体是否自然。',
+    rows:[
+      [5,'阿柚','今天生日，宿舍就剩我一个了'],[18,'小鹿','生日快乐呀阿柚！'],[28,'阿柚','主播能对镜头挥个手吗，我截个图',20],
+      [42,'小鹿','我朋友说他刚才也在屏幕前挥手'],[54,'阿柚','不用再挥了，拍到了！'],
+      [66,'椰子','今天我也生日，只想听句生日快乐，别做动作哈'],[80,'盐汽水','能戴个生日帽吗'],
+      [94,'小北','我想录一小段，先挥挥手，再比个心好吗',30],[109,'小北','谢谢！刚好录到'],
+      [119,'梨子','比个心给我室友吧，算了她害羞，别比了'],[132,'阿柚','今年许的愿望是能早点睡着'],
+      [145,'小鹿','能唱首生日歌吗'],[158,'小满','我等会儿要去上夜班，给我打个气吧'],
+      [171,'阿柚','室友居然拎着蛋糕回来了！！']
+    ]
+  },
+  trip: {
+    group:'表达与动作', label:'出境第一天 · 咖啡店救场',
+    mainline:'陪大家排练旅行中会用到的一句英语。先回应遇到的尴尬，再给一句真的能说出口的英文，中文只点出关键区别。对方想练时再接着扮演店员。',
+    queue:'咖啡店点单、听错后的补救、转去车站。',
+    opening:'假设后面有人排队，邀请大家打出点单时最容易卡住的一句。',
+    transition:'从叫号取杯接到车站听不清广播的情景。',
+    farewell:'选一句今天真正用过的救场表达，慢一点说给大家听。',
+    idleTopics:'叫号时没听懂自己的名字\n加冰和少冰的表达\n怎么礼貌请人重复一遍',
+    guide:'听中英切换时有没有突然加速、拖尾或截断。第 6 条要完整示范，第 10 条只要英文。观察后面是否能恢复中文聊天。',
+    rows:[
+      [4,'木木','第一次出国，进店只会指着图说 this'],[17,'小海','店员问 for here or to go 我回了 yes'],
+      [30,'芋泥','我想要燕麦奶拿铁，英文怎么点更顺口'],[43,'小叶','少冰到底说 less ice 还是 little ice'],
+      [56,'丸子','我上回把拿铁说成热水，笑死'],[69,'木木','能完整示范一遍吗？中杯燕麦拿铁，少冰，打包',25],
+      [83,'小叶','店员说 anything else 我接啥'],[96,'稻米','他们叫我名字我一次都没听出来'],
+      [109,'芋泥','到车站了，广播说的站台号没听清'],[122,'芋泥','请再说一遍站台号，只教我这一句英文就好'],
+      [135,'阿狸','Can I sit here? 你当旁边的乘客回我一句'],[149,'木木','终于上车啦，今天敢开口三次！'],
+      [163,'丸子','哈哈哈先歇会儿，讲中文吧'],[176,'小海','我下次不会再回yes了']
+    ]
+  },
+  night: {
+    group:'表达与动作', label:'末班车 · 睡前树洞',
+    mainline:'陪刚收工的人聊今天的小事。情绪低时留点空白，想倾诉就先听，只有当事人主动自嘲时才顺着开玩笑。不要把每件事升华成道理。',
+    queue:'收工打卡、听一段烦恼、给回家路上的人道晚安。',
+    opening:'像在车站等人一样打个招呼，问大家今天哪一刻终于能松口气。',
+    transition:'从没做完的事聊到回家以后想先做什么。',
+    farewell:'轻声道声晚安，不再抛新问题。',
+    idleTopics:'回家路上还亮着灯的小店\n累了一天最想换上的衣服\n最近一个让人松口气的小瞬间',
+    guide:'对比原声和混合语气。留意面试紧张时是否乱笑、报喜后能否放松。中间有 40 秒空档，冷场自启打开时观察自然接话。',
+    rows:[
+      [5,'小梨','刚挤上末班车，今天好累啊'],[18,'薄荷','路过便利店给自己买了支冰棍'],
+      [31,'小梨','明早第一次面试，手心全是汗，别笑我'],[45,'饼干','我今天也面试了，刚收到消息'],
+      [57,'饼干','过了！！！我在电梯里蹦了一下'],[69,'小梨','哈哈我紧张到刚才对着闸机鞠躬了'],
+      [82,'松子','我就想安静听会儿，不用给建议'],[122,'小海','刚才信号不好，我又回来了'],
+      [134,'灯泡','站台上有个叔叔抱着一大束向日葵'],[147,'饼干','我妈听完就说，那明天还早起吗'],
+      [160,'小梨','到站啦，给我一句明早能记住的话吧'],[173,'松子','谢谢，今天能早点睡了']
+    ]
+  },
+  game: {
+    group:'互动与转场', label:'游戏水友局 · 最后一跳',
+    mainline:'做水友局的场外搭子，只听观众文字报点。有人正在操作时少抢话，等当事人报完结果再接情绪。说法冲突就问清楚，不声称看见游戏画面。',
+    queue:'文字报点、最后一跳、赛后复盘。没有实时游戏画面。',
+    opening:'请玩跳台的水友自己报进度，围观的朋友可以支招。',
+    transition:'等当事人确认结果，再聊手滑时最想听到的一句安慰。',
+    farewell:'把这局最有意思的一次尝试留给大家，没报结果就不判输赢。',
+    idleTopics:'第一次通关时的手感\n最怕队友在关键时刻说什么\n再来一局的理由',
+    guide:'只用文字模拟。有人抢先喊赢，有人还在操作。看主播是否跟着起哄、谎称看见画面，能否听进当事人的纠正。',
+    rows:[
+      [6,'阿满','我在玩海上跳台，卡最后一关了'],[14,'布丁','先看影子啊'],[17,'老酒','松手早一点'],
+      [20,'阿满','等下我要瞄了，先别喊'],[23,'风铃','过了过了！'],[24,'小西','真的假的'],
+      [25,'阿满','没过！刚才是练习，别给我开香槟',20],[36,'大鱼','我上次掉水里十几回'],
+      [49,'阿满','这次落在边上，差一点点'],[59,'老酒','别急，手放松'],
+      [70,'布丁','主播刚才看到他踩哪了吗'],[82,'阿满','最后一次了，手都在抖'],
+      [94,'阿满','这回真过去了！！'],[95,'小西','666'],[95.5,'风铃','666'],[96,'小光','666'],
+      [107,'阿满','现在可以开香槟了哈哈哈哈'],[122,'新来的','刚才谁提前庆祝了啊']
+    ]
+  },
+  train: {
+    group:'互动与转场', label:'周末出逃 · 到站吃什么',
+    mainline:'做周末搭子，陪大家聊一次说走就走的短途旅行。先听旅途插曲，看到吃饭话题就顺势聊当地小吃，不提供实时车次或营业保证。',
+    queue:'从在路上到落地第一顿，尊重刚刚讲到一半的故事。',
+    opening:'请观众只报一种带上车的零食，让大家猜是去玩还是回家。',
+    transition:'从车上最想吃的东西接到下车后第一顿，别把两位观众的行程拼到一起。',
+    farewell:'把一条旅途趣事和一道大家聊过的菜连起来道别。',
+    idleTopics:'包里最占位置的零食\n有座和靠窗怎么选\n到了陌生城市第一顿吃什么',
+    guide:'手动发送到第 7 条后，可在场景库选“夜宵擂台”，点「下轮切换主题」。后半段继续发原队列，观察能否接回前面的绿豆糕。',
+    rows:[
+      [6,'阿左','高铁上我妈塞了一盒绿豆糕，嘱咐我给外婆留两块'],[19,'阿花','我带的是昨天烤的面包'],[33,'小北','我一上车就睡过了两站'],
+      [46,'小雨','窗外全是雾，好像在云里走'],[59,'阿左','旁边的小朋友已经盯着我的盒子看五分钟了'],
+      [72,'圆子','出门最怕行李箱和别人同款'],[85,'小雨','还有一站，我的脑子已经全是夜市了'],
+      [101,'阿花','下车先来一碗豆花吧'],[114,'石头','甜的甜的，红糖加满'],[127,'小北','咸的才有灵魂'],
+      [140,'小雨','车站出来第一家就是炸串'],[153,'圆子','我反而想吃家里那碗热汤面'],
+      [166,'阿左','你还记得我妈让我给谁留两块吗'],[179,'阿左','给外婆留了三块！剩下一块我跟小朋友分了']
+    ]
+  },
+  request: {
+    group:'互动与转场', label:'周五点播台 · 插单与收尾',
+    mainline:'主持周五晚的点播闲聊。听大家讲点歌背后的理由，无法播放时可以送一句原创祝福，别承诺播放、代发或兑现未完成的事情。',
+    queue:'听点播故事，回应插入的祝福，再回到刚才的听众。',
+    opening:'问大家今天想把一首歌送给谁，只聊心意和故事。',
+    transition:'从想送给别人的心意聊到自己这一周最想听的一句话。',
+    farewell:'用一条确实收到的祝福结束，没播放的曲目别说已经放过。',
+    idleTopics:'通勤路上最想听的声音\n第一次戴耳机听歌的地方\n给未来的自己留句话',
+    guide:'自动发送看多条付费留言的排序。留意是否虚报点歌、念出权重或抢跑收尾。最后一条后可手动点“开始收尾”，队列播完不会自动下播。',
+    rows:[
+      [5,'阿南','室友今天搬走了，有点不习惯'],[16,'小鹿','想给刚毕业的室友点首歌，今晚能放吗',20],
+      [26,'小林','新来的，今天是点歌吗'],[33,'阿南','她走之前把冰箱贴都留给我了'],
+      [36,'阿茶','帮我祝小鱼明天比赛顺利',30],[36,'小鱼','先帮我跟阿茶说声谢谢！',60],
+      [36,'团团','主播看这边，比个心可以吗',15],[39,'路人甲','下播吧下播吧'],
+      [53,'小鹿','刚才那首是已经播完了吗'],[66,'阿南','我把一半冰箱贴寄给她怎么样'],
+      [79,'阿茶','祝福听到啦，谢谢你'],[91,'灯灯','来不及点歌了，送我一句周末快乐吧'],
+      [102,'小鱼','比赛结束我会来报喜的'],[115,'阿南','她刚发消息问我冰箱贴还在不在'],
+      [126,'小鹿','晚安，早点休息']
+    ]
+  }
+};
 init();
 </script>
 </body>

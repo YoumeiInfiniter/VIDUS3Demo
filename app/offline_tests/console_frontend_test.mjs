@@ -1767,6 +1767,130 @@ test('graceful ending: blocks new input, waits current reply, says closing, auto
   assert(p.errors.length === 0, 'no JS errors: ' + p.errors.join('\n'));
 });
 
+test('show library: play every new timeline offline and keep the operator notes out of program settings', async () => {
+  const p = makePage({search:'?mode=timeline&speed=20'});
+  await p.flush(10);
+  const keys = p.call('showKeys');
+  const scripts = keys.filter(key => p.call('showInfo',key).rows);
+  assert(scripts.length >= 13 && new Set(keys).size === keys.length, 'distinct new presets');
+  assert(!p.call('showInfo','constructor'), 'untrusted topic key');
+  for (const key of scripts) {
+    const info = p.call('showInfo',key);
+    const s = p.state();
+    p.getEl('showSelect').value = key;
+    p.click('btnShowLoad');
+    await p.flush(10);
+    eq(s.mode,'idle',key+' does not auto-start');
+    eq(s.queue.length,info.rows.length,key+' queue size');
+    eq(s.events.length,info.rows.length,key+' time slots');
+    eq(s.config.themeTitle,info.label,key+' selected program');
+    for (const field of ['mainline','queue','opening','transition','farewell','idleTopics']) {
+      assert(info[field] && s.config[field] === info[field],key+' '+field);
+    }
+    assert(info.guide && !JSON.stringify(s.config).includes(info.guide), key+' operator-only hint');
+    info.rows.forEach(([t,name,text,amount],i) => {
+      const e = s.events[i];
+      assert(e.t === t && e.speaker === name && e.text === text && e.amount === (amount || 0),key+' event '+i);
+      eq(s.queue[i].text,text,key+' queue order');
+    });
+    const script = JSON.stringify(p.call('scenarioPlain'));
+    p.click('btnStart');
+    await p.advance((s.events.at(-1).t+12)*50);
+    assert(s.events.every(e => e.status !== 'scheduled'),key+' all events arrived');
+    assert(s.replies.length && s.replies.every(r => !r.real),key+' mock replies');
+    eq(s.mode,'running',key+' end of list does not end show');
+    eq(JSON.stringify(p.call('scenarioPlain')),script,key+' export stays intact');
+    p.click('btnStop');
+    await p.flush(8);
+  }
+  assert(!p.fetchCalls.some(c => c.method === 'POST'), 'no API writes');
+  eq(p.errors.length,0,'no JS errors');
+});
+
+test('show library: replace only the comments and honor manual mode, persona and experiment controls', async () => {
+  const p = makePage({search:'?topic=park'});
+  await p.flush(12);
+  const s = p.state();
+  eq(s.config.themeTitle,p.call('showInfo','park').label,'topic URL');
+  p.getEl('memoryMode').value = 'hybrid';
+  p.getEl('roomMode').value = 'linked';
+  p.getEl('cfgToneMode').value = 'mixed';
+  p.setChecked('roleLocked',false);
+  p.getEl('cfgPersonality').value = '周五电台主持人';
+  await p.call('applyTopicPreset','band',{loadDanmaku:true});
+  eq(s.config.personality,'周五电台主持人','keep custom persona');
+  eq(s.config.toneMode,'mixed','keep tone');
+  const before = JSON.stringify(s.config);
+  p.getEl('showSelect').value = 'birthday';
+  p.click('btnShowChat');
+  await p.flush(8);
+  eq(JSON.stringify(s.config),before,'comments only');
+  eq(p.getEl('memoryMode').value,'hybrid','keep memory');
+  eq(p.getEl('roomMode').value,'linked','keep room view');
+  eq(s.events.length,0,'no injection before manual send');
+  const first = p.call('showInfo','birthday').rows[0][2];
+  p.click('btnStart');
+  await p.advance(800);
+  p.click('btnManualNext');
+  eq(s.events[0].text,first,'send first replacement');
+  eq(p.call('scenarioPlain')[0].text,first,'export full script');
+  eq(p.errors.length,0);
+});
+
+test('show library: switch only on next response, retain active queue and protect real sessions', async () => {
+  const p = makePage({});
+  await p.flush(10);
+  await p.call('applyTopicPreset','train',{loadDanmaku:true});
+  const s = p.state(), queue = s.queue, title = s.config.themeTitle;
+  for (const [name,value] of [['viduSessionId','existing'],['verifyRequired',true],['viduConnecting',true]]) {
+    s[name] = value;
+    eq(await p.call('applyTopicPreset','park',{loadDanmaku:true}),false,name);
+    s[name] = null;
+  }
+  p.click('btnStart');
+  await p.advance(900);
+  p.click('btnManualNext');
+  await p.advance(5000);
+  p.click('btnPause');
+  p.getEl('showSelect').value = 'supper';
+  p.click('btnShowLoad');
+  p.setChecked('roleLocked',false);
+  p.click('btnShowNext');
+  assert(!s.pendingTheme,'role must be locked');
+  p.setChecked('roleLocked',true);
+  p.click('btnShowNext');
+  assert(s.pendingTheme && s.pendingTheme.showKey === 'supper','prepared');
+  p.click('btnCancelTheme');
+  assert(!s.pendingTheme,'cancel');
+  p.click('btnShowNext');
+  eq(s.config.themeTitle,title,'no early switch');
+  eq(s.mode,'paused','no implicit reset');
+  p.click('btnResume');
+  p.click('btnManualNext');
+  await p.advance(1200);
+  eq(s.config.themeTitle,p.call('showInfo','supper').label,'new topic');
+  eq(s.config.idleTopics,p.call('showInfo','supper').idleTopics,'fresh cues');
+  assert(s.queue === queue && s.queueIndex === 2 && s.replies.length === 2,'live progress retained');
+  eq(p.fetchCallsFor('/api/vidu/stop').length,0,'no disconnect');
+  eq(p.errors.length,0);
+});
+
+test('show library: preserve custom scripts and drafts on cancellation', async () => {
+  const p = makePage({confirm:()=>false});
+  await p.flush(10);
+  const editor = p.getEl('scenarioEditor');
+  editor.value = JSON.stringify([{speaker:'团子',t:1,text:'来晚了',viewer_id:'sample'}]);
+  p.click('btnApplyScenario');
+  await p.flush(10);
+  const queue = p.state().queue;
+  eq(p.call('scenarioPlain')[0].viewer_id,'sample','custom identity');
+  eq(queue[0].text,'来晚了','custom queue');
+  editor.value = '编辑中';
+  eq(await p.call('applyTopicPreset','park',{loadDanmaku:true}),false,'cancelled');
+  eq(editor.value,'编辑中','unsaved draft');
+  assert(queue === p.state().queue && p.confirms.length === 1,'original queue');
+});
+
 test('topic presets load Christmas/wish/English themes and config', async () => {
   const p = makePage({});
   await p.flush(10);
