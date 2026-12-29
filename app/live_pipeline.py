@@ -59,7 +59,6 @@ IDLE_MOTION = {
     "motions": [
         {"name": "放松坐姿", "content": "保持自然坐姿，身体随着呼吸轻微起伏，视线温柔地看向镜头", "weight": 2.2, "description": "安静待机时最自然的状态"},
         {"name": "轻理头发", "content": "轻轻抬手把耳边的一缕头发拨到耳后，然后自然把手放下", "weight": 0.9, "description": "待机时偶尔整理仪表"},
-        {"name": "扶耳机", "content": "轻轻扶一下耳机，随后把手放回腿上", "weight": 0.6, "description": "偶尔的小习惯动作"},
         {"name": "轻轻点头", "content": "看着镜头轻轻点一下头", "weight": 0.8, "description": "安静时自然回应"},
         {"name": "靠回椅背", "content": "稍微靠回椅背，放松肩膀", "weight": 0.7, "description": "待机时短暂放松"},
     ],
@@ -266,7 +265,7 @@ _ACTION_FAMILIES = (
 _ACTION_WORD = "(?:" + "|".join(_ACTION_FAMILIES) + ")"
 _REFUSAL = re.compile(
     r"(?:别|不用|不想|不再|不方便|不能|不可以|先不|不要|不|没法|无法|拒绝)"
-    r"(?:再|给你|给我|继续|让你|让她|让他|用)?(?:挥|招手|点头|比心|比个心|站起|起身|拿起|举起|转圈|做这个|动手|靠近|扶耳机)"
+    r"(?:再|给你|给我|继续|让你|让她|让他|用)?(?:挥|招手|点头|比心|比个心|站起|起身|拿起|举起|转圈|做这个|动手|靠近)"
     r"|(?:别|不用|不要|不)(?:再)?(?:比|做|拿|举|站|转|动)了|做不到|取消动作|撤回请求|先不做|不做这个|不做啦|不想做|^不行[，。！]|^不了[，。！]"
 )
 _WITHDRAWN = re.compile(r"(?:更正[，, ]*)?(?:算了[，, ]*)?(?:取消|撤回|不用了|算了|停下|别做了)[吧啦。！ ]*")
@@ -362,7 +361,7 @@ def _speaking_motion(ctx, parsed, source, say):
             or "followup" in parsed or voice_control(ctx.focus)):
         return ""
     texts = [say] + [str(e.get("text", "")) for e in ctx.focus.get("events", []) if isinstance(e, dict)]
-    if any(re.search(_ACTION_WORD + r"|动作|别动|不要动|不许动|别看|不要看|保持不动|静止|眨眼|歪头|摇头|扶耳机|靠近|转头|抬手|低头|举手|停一下", t)
+    if any(re.search(_ACTION_WORD + r"|动作|别动|不要动|不许动|别看|不要看|保持不动|静止|眨眼|歪头|摇头|靠近|转头|抬手|低头|举手|停一下", t)
            for t in texts):
         return ""
     motion = _SPEAKING_MOTIONS[mode]
