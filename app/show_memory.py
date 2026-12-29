@@ -9,7 +9,7 @@ from collections import deque
 from time import perf_counter
 
 from show_vectors import VectorCache
-from show_prompt import _build_system_prompt, _focus_prompt, _room_context, _sanitize_config
+from show_prompt import PRIVATE, voice_control, _build_system_prompt, _focus_prompt, _room_context, _sanitize_config
 
 RECENT = 6
 BATCH = 8
@@ -17,7 +17,6 @@ CORRECTION = re.compile(r"口误|更正|说错了|改口|纠正一下|记错了"
 RETURN = re.compile(r"接着|之前|上个话题|刚才|上回|回到|聊到哪|说到哪")
 SELF_RECALL = re.compile(r"还记得|记不记得|来着|上次|前面|这回|后来|结果呢|办完|唱完|轮到我|我(?:叫|养|点了|说过)")
 FOLLOW_UP = re.compile(r"^(?:主播[，, ]*)?(?:所以|那么|那|后来|结果|原来|到底)")
-PRIVATE = re.compile(r"别念|不要念|别说|不要说|别提|不要提|保密|隐私|真名|地址|手机号|电话|微信|学校|座位|身份证|撤回|\d{7,}")
 OCCUPATION_Q = re.compile(r"干啥|做什么|干什么|做啥|干哪行|做哪行|哪一行|什么工作|啥工作|什么职业|职业|开什么店|做什么生意|干啥工作|做什么的|干什么的")
 SELF_DESC = re.compile(
     r"(?:^|[，。！？；,\s])(?:我|本人)(?:是|在|开(?!玩笑)|做|干|卖|当|经营|从事|搞)"
@@ -187,17 +186,13 @@ class ShowMemory:
         ambiguous = {n for n, o in owners.items() if len(o) > 1}
         return unique, ambiguous
 
-    def _previous_question_text(self):
-        for seq in sorted(self._rows, reverse=True):
-            row = self._rows[seq]
-            inputs = row.get("inputs") or []
-            if len(inputs) != 1 or row.get("kind") not in ("normal", "paid", "voice"):
-                continue
-            text = str(inputs[0].get("text", "")).strip()
-            if not text:
-                continue
-            return text if (QUESTION.search(text) or OCCUPATION_Q.search(text)) else ""
-        return ""
+    def _previous_question_text(self, kind):
+        row = next(reversed(self._rows.values()), None)
+        if not row or kind != "voice" or row["kind"] != "voice" or row["status"] != "sent":
+            return ""
+        inputs = row["inputs"]
+        text = inputs[0]["text"].strip() if len(inputs) == 1 else ""
+        return text if QUESTION.search(text) or OCCUPATION_Q.search(text) else ""
 
     def _named_recall(self, text: str, kind: str, skip: set[int]):
         """本地点名称呼分支：不调用向量，不改变 owner，只取本场公开、已发、有效的单人原话。"""
@@ -212,7 +207,7 @@ class ShowMemory:
         effective = text
         carried = False
         if FOLLOW_CORRECTION.search(text):
-            prev = self._previous_question_text()
+            prev = self._previous_question_text(kind)
             if prev:
                 effective = text + " " + prev
                 carried = True
@@ -500,12 +495,26 @@ class ShowMemory:
                         if any(v["speaker"] == past["speaker"] and v["viewer_id"] != past["viewer_id"]
                                for v in inputs):
                             skip.add(i)
+            # Keep local operator speech out of public prompt history.
+            for i, _ in self._recent:
+                row = self._rows[i]
+                if kind != "voice" and row["kind"] == "voice":
+                    skip.add(i)
+                if kind == "voice" and row["kind"] != "voice" and any(
+                        PRIVATE.search(e["speaker"] + e["text"] + row["host"]) for e in row["inputs"]):
+                    skip.add(i)
             recent = [m for i, pair in self._recent if i not in skip for m in pair]
+            if voice_control(focus):
+                self.last_search = dict(mode=self.mode, state="skip", reason="voice_control", source="rules")
+                return [], []
             skip.update(i for i, _ in self._recent)
             self.last_search = dict(mode=self.mode, state="skip", reason="recent_only", source="rules")
             if kind in ("opening", "closing", "idle_topic"):
                 self.last_search = dict(mode=self.mode, state="skip", reason="kind_skipped", source="rules")
                 return recent, []
+            if kind == "voice" and PRIVATE.search(text):
+                self.last_search = dict(mode=self.mode, state="skip", reason="private", source="rules")
+                return [], []
             named_refs, named_trace = (None, None)
             if kind in ("voice", "normal", "paid"):
                 named_refs, named_trace = self._named_recall(text, kind, skip)
@@ -513,9 +522,13 @@ class ShowMemory:
                     self.last_search = named_trace
                     return recent, named_refs
             if kind == "voice":
-                self.last_search = named_trace or dict(
-                    mode=self.mode, state="skip", reason="voice_no_named", source="local_named")
-                return recent, []
+                self.last_search = named_trace
+                # Unknown names and corrections must never turn into a guess about another viewer.
+                if (named_trace["reason"] != "voice_no_named"
+                        or FOLLOW_CORRECTION.search(text) or not QUESTION.search(text)
+                        or not re.search(r"谁|哪位|大家|观众|弹幕|直播间|刚才|之前|刚刚|前面|上回|那个", text)
+                        or (OCCUPATION_Q.search(text) and not re.search(r"谁|哪位|大家|观众", text))):
+                    return recent, []
             last = next(reversed(self._recent), (None,))[0]
             returning = last and topic and self._rows[last]["topic"] != topic
             anchors = {i for name, i in self._topics.items()
@@ -525,6 +538,18 @@ class ShowMemory:
                 if i in skip or len(row["inputs"]) != 1 or row["kind"] not in ("normal", "paid"):
                     continue
                 e = row["inputs"][0]
+                if kind == "voice":
+                    if (row["status"] != "sent" or not row["owner"] or row["topic"] != topic
+                            or PRIVATE.search(e["speaker"] + e["text"] + row["host"])):
+                        continue
+                    # Only viewer text can support a public fact. Ignore the host's guesses.
+                    hits = len(query & _evidence_terms(e["text"][:500]))
+                    occupation = bool(OCCUPATION_Q.search(text))
+                    if occupation and not SELF_DESC.search(e["text"]):
+                        continue
+                    if hits >= 2 or (hits and occupation):
+                        candidates.append((hits, i, "主人追问公开发言"))
+                    continue
                 same = owner and owner == row["owner"]
                 if not same and any(v["speaker"] == e["speaker"] for v in inputs):
                     continue  # same nickname, different or missing stable ID
@@ -553,7 +578,11 @@ class ShowMemory:
                 candidates.append((score, i, reason))
             if len(relays) == 1:
                 candidates.extend(relays)
-            if self.vectors and not self._closed:
+            if kind == "voice":
+                if candidates:
+                    self.last_search = dict(mode=self.mode, state="public_history",
+                                            reason="public_question", source="rules")
+            elif self.vectors and not self._closed:
                 candidates = self._rank(candidates, skip, owner, inputs, text, topic, kind)
             refs = []
             for _, i, reason in sorted(candidates, reverse=True)[:2]:

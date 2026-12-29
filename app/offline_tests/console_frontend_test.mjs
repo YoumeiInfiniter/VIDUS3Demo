@@ -654,7 +654,49 @@ test('D keeps a linked place and its source together, rejecting a separate story
   s.events[4].status = 'failed';
   s.events[0].t = 5;
   eq(snap().events.length, 0);
-  for (const kind of ['voice','opening','idle_topic','closing']) eq(p.call('roomSnapshot',{...f,kind}),undefined);
+  for (const kind of ['opening','idle_topic','closing']) eq(p.call('roomSnapshot',{...f,kind}),undefined);
+});
+
+test('frame diagnostics isolate the active visible turn and include audio packet timing', () => {
+  const p=makePage({}), s=p.state(), v=p.getEl('remoteVideo');
+  let callback, canceled;
+  v.requestVideoFrameCallback=fn=>{callback=fn; return 42;};
+  v.cancelVideoFrameCallback=id=>{canceled=id;};
+  s.viduJoined=true;
+  s.speaking={turnId:'a'};
+  p.call('watchTurnFrames',s.speaking);
+  callback(1050); callback(1700);
+  p.call('finishRealPlaybackFromBackend','old',{});
+  eq(canceled,undefined);
+  p.call('finishRealPlaybackFromBackend','a',{status:'sent',pacing:{max_gap_s:0.107}});
+  eq(canceled,42);
+  assert(s.logs.some(line=>line.includes('最长间隔 650 ms')&&line.includes('共 1 次')&&line.includes('107 ms')));
+  s.speaking={turnId:'next'};
+  callback(2500);
+  eq(s.speaking.frames,undefined);
+});
+
+test('voice uses public views and preserves priority, controls and posture selection', async () => {
+  const p=makePage({}), s=p.state();
+  await p.flush(10);
+  eq(p.call('readConfigFromUI').speakingMotion,'classic');
+  p.getEl('cfgSpeakingMotion').value='relaxed';
+  eq(p.call('readConfigFromUI').speakingMotion,'relaxed');
+  s.clock=12;
+  const row={id:1, t:8, kind:'paid', status:'pending', speaker:'老周', text:'我开花店的', amount:5};
+  s.events=[row,{...row,id:2,text:'花束订单排满了'}, {...row,id:3,text:'别念我的地址'},
+    {...row,id:4, t:11,kind:'voice',speaker:'主人',text:'老周刚才说了什么？'}];
+  const f=p.call('selectFocus');
+  eq(f.kind,'voice');
+  for (const mode of ['window','clues','linked']) {
+    p.getEl('roomMode').value=mode;
+    eq(p.call('roomSnapshot',f).events.map(e=>e.id).join(','),'1,2');
+  }
+  eq(row.status,'pending');
+  p.getEl('roomMode').value='focus';
+  eq(p.call('roomSnapshot',f).mode,'focus');
+  f.events[0].text='停一下';
+  eq(p.call('roomSnapshot',f),undefined);
 });
 
 test('D handles ordered corrections without merging unrelated viewers, topics or requests', () => {

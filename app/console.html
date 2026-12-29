@@ -386,7 +386,7 @@
         <span class="hint" id="speakingHint">空闲</span>
       </div>
       <label class="row hint">弹幕视野
-        <select id="roomMode" title="下轮生效。真实会话中 B、C、D 会将额外的观众原文发给台词模型。">
+        <select id="roomMode" title="下轮生效。真实会话中 B、C、D 会将额外的观众原文发给台词模型，也适用于主人语音。">
           <option value="focus">A · 只看本轮焦点</option>
           <option value="window">B · 加看最近 15 秒（最多 60 条）</option>
           <option value="clues">C · 精选现场补充（最多 2 条）</option>
@@ -481,6 +481,13 @@
           </select>
           <div class="row"><button id="btnGestureRefresh" type="button">刷新动作库</button></div>
           <div class="hint" style="margin-top:5px">切换档案后点标题栏“保存配置”或直接重新连接 Vidu；档案在下一场连接生效。当前会议不改热切换。</div>
+          <label class="f" for="cfgSpeakingMotion">说话时基础动态（下一轮生效）</label>
+          <select id="cfgSpeakingMotion">
+            <option value="off">A · 不加基础动态</option>
+            <option value="classic">B · 自然看向镜头（默认）</option>
+            <option value="relaxed">C · 放松肩膀，随呼吸轻微起伏（实验）</option>
+          </select>
+          <div class="hint">只在普通交流且模型明确没有手势时使用一次。拒绝、撤回、冲突时跳过。可用 A 对照画面。</div>
           <label class="f" for="cfgActionTiming">回应动作时机（下一轮生效）</label>
           <select id="cfgActionTiming">
             <option value="lead">先发动作，再发语音（默认）</option>
@@ -712,7 +719,7 @@ const DEFAULT_CONFIG = {
   opening: "和观众打个招呼，请大家发弹幕参与。",
   transition: "自然收尾当前主线，说明接下来要换到新主题，并用 1–2 句话把观众带过去；不要突然切断未完成的付费委托。",
   farewell: "快到下播时间：请大家下次再来，简单总结今天，礼貌告别。",
-  gestureProfile: 'closeup_emotional_female', actionTiming: 'lead', actionReturn: false, twoPartActions: false, toneMode: 'off',
+  gestureProfile: 'closeup_emotional_female', speakingMotion: 'classic', actionTiming: 'lead', actionReturn: false, twoPartActions: false, toneMode: 'off',
   idleAutoTopic: true,
   idleDelay: 20,
   idleMicroInterval: 4,
@@ -940,6 +947,7 @@ function fillEditors() {
   if (el('cfgIdleDelay')) el('cfgIdleDelay').value = state.config.idleDelay ?? 20;
   if (el('cfgIdleMicroInterval')) el('cfgIdleMicroInterval').value = state.config.idleMicroInterval ?? 4;
   if (el('cfgIdleTopics')) el('cfgIdleTopics').value = state.config.idleTopics || '';
+  el('cfgSpeakingMotion').value = ['off','classic','relaxed'].includes(state.config.speakingMotion) ? state.config.speakingMotion : 'off';
   setActionTiming(state.config.actionTiming);
   el('cfgToneMode').value = validToneMode(state.config.toneMode);
   updateToneHint();
@@ -975,6 +983,7 @@ function readConfigFromUI() {
   c.idleDelay = Math.max(5, Math.min(300, Number(el('cfgIdleDelay') && el('cfgIdleDelay').value) || 20));
   c.idleMicroInterval = Math.max(1, Math.min(60, Number(el('cfgIdleMicroInterval') && el('cfgIdleMicroInterval').value) || 4));
   c.idleTopics = el('cfgIdleTopics') ? el('cfgIdleTopics').value.trim() : '';
+  c.speakingMotion = el('cfgSpeakingMotion').value;
   c.actionTiming = validActionTiming(el('cfgActionTiming').value);
   c.toneMode = validToneMode(el('cfgToneMode').value);
   c.twoPartActions = el('cfgTwoPartActions').checked === true;
@@ -1597,7 +1606,11 @@ function earlierCorrections(primary, arrived, cut, clip) {
 }
 // Freeze the audience view at dispatch. Only selectFocus owns queue transitions.
 function roomSnapshot(focus) {
-  if (!['normal', 'merged', 'paid'].includes(focus.kind)) return undefined;
+  const voice = focus.kind === 'voice';
+  const question = voice ? focus.events[0]?.text || '' : '';
+  const privateText = /别念|别说|别提|不要念|不要说|不要提|保密|隐私|真名|地址|手机号|电话|微信|学校|座位|身份证|撤回|\d{7,}/;
+  if (voice && (!question.trim() || isExplicitVoiceStop(question) || /结束直播|下播吧/.test(question) || privateText.test(question))) return undefined;
+  if (!['normal', 'merged', 'paid','voice'].includes(focus.kind)) return undefined;
   const mode = el('roomMode').value;
   if (!['window','clues','linked'].includes(mode)) return {mode: 'focus'};
   const now = state.clock;
@@ -1610,7 +1623,26 @@ function roomSnapshot(focus) {
     id, t, kind, status, speaker: Array.from(speaker.slice(0,80)).slice(0,40).join(''),
     text: Array.from(text.slice(0,400)).slice(0,200).join('')
   });
-  const events = arrived.slice(-60).map(clip);
+  const events = arrived.slice(-60).map(clip).filter(e => !voice ||
+    !privateText.test(e.speaker + e.text));
+  if (voice && mode !== 'window') {
+    // An operator can ask about an earlier public statement without being its author.
+    const cut = state.pendingTheme ? now : state.roomThemeCut;
+    const blocked = cut != null && (now === cut || focus.events.some(e => e.t <= cut));
+    const terms = roomTerms(question);
+    const ranked = [];
+    for (const event of events) {
+      if (blocked || event.status !== 'pending' || (cut != null && event.t <= cut)) continue;
+      const named = event.speaker.length >= 2 && !['观众','匿名','游客','主人'].includes(event.speaker)
+          && question.includes(event.speaker);
+      const overlap = [...roomTerms(event.text)].filter(term => terms.has(term)).length;
+      if (named || overlap >= 2) ranked.push({event, key: normText(event.text), score: (named ? 20 : 0) + overlap,
+        reason: named ? '主人点名' : '主人追问'});
+    }
+    if (ranked.length || blocked) return {mode, now, total: arrived.length, blocked, ...topRoomClues(ranked)};
+    if (mode === 'linked') return {mode, now, total: arrived.length, blocked, ...selectLinkedClues(focus.events,
+        events.filter(e => cut == null || e.t > cut))};
+  }
   if (mode === 'clues') return {mode, now, total: arrived.length, ...selectRoomClues(focus.events, events)};
   if (mode === 'linked') {
     // Preview applies the transition after this snapshot; real dispatch applies it before.
@@ -2362,9 +2394,40 @@ async function pollRealPlayback() {
     state.playbackPollBusy = false;
   }
 }
+// Measure visible video frame callbacks, never pixels. Callback gaps can also
+// reflect browser scheduling. This is independent of the avatar's body movement.
+function watchTurnFrames(turn) {
+  const video = el('remoteVideo');
+  if (!video?.requestVideoFrameCallback || !state.viduJoined || document.hidden) return;
+  const stats = turn.frames = {count:0, gaps:0, max:0, last:performance.now(), hidden:false};
+  const binding = state.rtcBindToken;
+  function frame(now) {
+    if (turn !== state.speaking || binding !== state.rtcBindToken || !state.viduJoined) return;
+    if (document.hidden) stats.hidden = true;
+    const gap = now - stats.last;
+    stats.max = Math.max(stats.max, gap);
+    if (gap >= 500) stats.gaps++;
+    stats.last = now;
+    stats.count++;
+    stats.handle = video.requestVideoFrameCallback(frame);
+  }
+  stats.handle = video.requestVideoFrameCallback(frame);
+}
+function reportTurnFrames(turn, last) {
+  const stats = turn.frames;
+  if (!stats) return;
+  el('remoteVideo')?.cancelVideoFrameCallback?.(stats.handle);
+  if (stats.hidden || document.hidden) return;
+  const tail = performance.now() - stats.last;
+  const max = Math.round(Math.max(stats.max, tail));
+  const audio = last.pacing?.max_gap_s;
+  const packets = Number.isFinite(audio) ? ' · 音频最大发包间隔 ' + Math.round(audio * 1000) + ' ms' : '';
+  addLog(`[第 ${state.turn} 轮画面] 收到 ${stats.count} 次呈帧回调，最长间隔 ${max} ms，≥500 ms 共 ${stats.gaps + Number(tail >= 500)} 次${packets}。仅反映浏览器回调，不判断人物是否静止。`);
+}
 function finishRealPlaybackFromBackend(turnId, last) {
   if (!state.speaking || state.speaking.turnId !== turnId) return;
   const sentMs = Number(last && last.sent_ms) || 0;
+  reportTurnFrames(state.speaking, last);
   const first = last.action_report;
   for (const [index, report] of [first, first?.second].entries()) {
     if (!report || report.status === 'none') continue;
@@ -2373,7 +2436,7 @@ function finishRealPlaybackFromBackend(turnId, last) {
     const outcome = ({sent:'指令已发送', failed:'发送失败', not_sent:'未发送', canceled:'发送前已取消', skipped:'已跳过'})[report.status] || '状态未知';
     const reason = ({first_audio_short:'首段语音过短', too_few_words:'台词过短', part_too_long:'台词过长', viewer_withdrew:'同名观众撤回', repeated_action:'重复动作', first_unavailable:'第一段未通过', not_requested_together:'主问题未同时要求两个动作'})[report.reason];
     const why = report.status === 'skipped' ? '，' + (reason || '台词或动作未通过校验') : '';
-    addLog(`[回应动作${first.second ? ' · 第' + (index+1) + '段' : ''}] ${outcome}${why}${timing}${report.short_segment ? '（随末包尝试）' : ''}`);
+    addLog(`[${report.posture ? '说话基础动态' : '回应动作'}${first.second ? ' · 第' + (index+1) + '段' : ''}] ${outcome}${why}${timing}${report.short_segment ? '（随末包尝试）' : ''}`);
   }
   if (last.status === 'sent') {
     addLog(`[真实] 本轮音频已发送完毕，约 ${(sentMs / 1000).toFixed(1)} 秒。正在检查下一条弹幕或语音。`);
@@ -2544,8 +2607,8 @@ async function generateRealReply(focus) {
     if (data.memory_report) {
       const {state:step, sources = [], reason = '', source = ''} = data.memory_report;
       const why = {ready:'向量已就绪', cold:'追问未就绪，沿用规则', incomplete:'历史未就绪，沿用规则',
-        failed:'向量不可用，沿用规则', skip:'未使用历史引文', named:'本场点名召回'};
-      const reasons = {kind_skipped:'开场/收尾/冷场不查历史', voice_no_named:'语音未点名或未匹配到本场观众',
+        failed:'向量不可用，沿用规则', skip:'未使用历史引文', named:'本场点名召回', public_history:'本场公开发言'};
+      const reasons = {private:'涉及隐私，不带历史', public_question:'按主人问题查找观众原话', voice_control:'场控指令不带现场或旧引文', kind_skipped:'开场/收尾/冷场不查历史', voice_no_named:'语音未点名或未匹配到本场观众',
         named_not_matched:'未匹配到本场唯一昵称', named_ambiguous:'同名昵称无法唯一确认',
         named_no_evidence:'点名观众暂无可用的已发原话', named_not_question:'不是点名提问或纠错承接',
         query_ineligible:'问题缺少可检索线索', no_owner:'缺少发言人归属', no_documents:'没有可检索历史',
@@ -2556,7 +2619,7 @@ async function generateRealReply(focus) {
         + (reason ? ' · 原因 ' + (reasons[reason] || reason) : '')
         + (source ? ' · 来源 ' + (sourcesText[source] || source) : '')
         + (sources.length ? ' · 引用第 ' + sources.join('、') + ' 轮' : ' · 无旧引文')
-        + (step === 'skip' ? '（后台预取或向量账本仍可能产生费用）' : ''));
+        + (step === 'skip' && el('memoryMode').value !== 'rules' ? '（后台预取或向量账本仍可能产生费用）' : ''));
     }
     finishRealTurn(focus, data, token);
   } catch (e) {
@@ -2599,6 +2662,7 @@ function finishRealTurn(focus, data, token) {
     song: false, songRequested, songAvailable, turnId,
     playbackConfirmed: false, playbackUnavailable: false, playbackFailures: 0, playbackNoMatch: 0,
   };
+  watchTurnFrames(state.speaking);
   state.idleMicroAt = 0; state.playbackPollAt = 0;
   state.focus = focus;
   state.activeTurn = { focus, turnId, requestId: data.request_id || state.currentRequestId, sessionId: state.viduSessionId };
@@ -3880,7 +3944,10 @@ function wire() {
   window.addEventListener('focus', nudgeHeartbeat);
   window.addEventListener('pointerdown', nudgeHeartbeat);
   window.addEventListener('keydown', nudgeHeartbeat);
-  document.addEventListener('visibilitychange', () => { if (!document.hidden) nudgeHeartbeat(); });
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden && state.speaking?.frames) state.speaking.frames.hidden = true;
+    if (!document.hidden) nudgeHeartbeat();
+  });
   const onUnload = () => {
     try { cancelPtt('unload'); sendStopBeacon(); leaveRtcViewer(); } catch (e) {}
   };

@@ -31,7 +31,7 @@ import websocket
 
 from llm_client import LLMClient
 from show_prompt import (ACTION_TEXT, LAUGH_INSTRUCTIONS, TONE_INSTRUCTIONS, TWO_PART_INSTRUCTIONS,
-                         _extract_strict_reply, _room_rows)
+                         _extract_strict_reply, _room_rows, voice_control)
 from show_memory import ShowMemory, compose_messages
 from show_vectors import QwenVectors
 from qwen_tts import DEFAULT_KEY as TTS_KEY, TONE_CUES, clean_spoken_text, synthesize_qwen, tone_input
@@ -225,7 +225,7 @@ def _sanitize_show_config(config) -> dict:
     keys = (
         "memoryMode", "version", "roleLocked", "personality", "style", "redLines", "paidRules",
         "themeTitle", "mainline", "queue", "opening", "transition", "farewell",
-        "idleAutoTopic", "idleDelay", "idleTopics", "gestureProfile", "actionTiming", "actionReturn", "twoPartActions", "toneMode", "songAvailable",
+        "idleAutoTopic", "idleDelay", "idleTopics", "gestureProfile", "speakingMotion", "actionTiming", "actionReturn", "twoPartActions", "toneMode", "songAvailable",
     )
     out = {}
     for k in keys:
@@ -346,6 +346,30 @@ def _action_veto(focus: dict, say: str, target: str, *, paired=False) -> str:
     return ""
 
 
+# Neutral posture never comes from a viewer command or a model gesture.
+_SPEAKING_MOTIONS = {
+    "classic": "自然看向镜头",
+    "relaxed": "视线自然落在镜头附近，肩膀放松，随呼吸轻微起伏",
+}
+
+
+def _speaking_motion(ctx, parsed, source, say):
+    mode = ctx.config.get("speakingMotion")
+    if (not isinstance(mode, str) or mode not in _SPEAKING_MOTIONS
+            or ctx.focus.get("kind") not in ("voice", "normal", "paid", "merged")
+            or source != "none" or not parsed.get("explicit_none") or parsed["action_sanitized"]
+            or "followup" in parsed or voice_control(ctx.focus)):
+        return ""
+    texts = [say] + [str(e.get("text", "")) for e in ctx.focus.get("events", []) if isinstance(e, dict)]
+    if any(re.search(_ACTION_WORD + r"|动作|别动|不要动|不许动|别看|不要看|保持不动|静止|眨眼|歪头|摇头|扶耳机|靠近|转头|抬手|低头|举手|停一下", t)
+           for t in texts):
+        return ""
+    motion = _SPEAKING_MOTIONS[mode]
+    if avoid_reason(ctx.session.gesture_profile, motion) or _action_veto(ctx.focus, say, motion):
+        return ""
+    return motion
+
+
 def _unfulfilled_promise(focus: dict, say: str) -> bool:
     # Avoid replacing ordinary narratives like “我拿起手机一看…”.
     if not _PROMISE.search(say) or _declines_action(say):
@@ -448,7 +472,8 @@ def _tone_plan(ctx, part, parsed, *, replaced=False):
     if mode == "mixed" and tone == "playful" and re.search(r"紧张|怯场|出丑|尴尬|丢脸", primary + " " + part.say):
         return dict(plain, reason="serious_context")
     laugh = (mode in ("tag_laugh", "mixed") and tone == "playful" and parsed.get("laugh") is True
-             and parsed["emotion"] == "amused" and not part.motion and part is ctx.first
+             and parsed["emotion"] == "amused" and (not part.motion or "posture" in part.report)
+             and part is ctx.first
              and not re.search(r"哈哈|嘿嘿|嘻嘻", part.say))
     if mode == "mixed":
         mode = "tag" if tone == "empathetic" or laugh else "instruction"
@@ -3218,7 +3243,7 @@ class LiveEngine:
         two_part = self._streaming_tts and ctx.config.get("twoPartActions") is True
         if two_part:
             messages[0]["content"] += TWO_PART_INSTRUCTIONS
-        if session.memory.vectors:
+        if session.memory.vectors or kind == "voice":
             report = dict(state=session.memory.last_search["state"],
                           sources=[ref["source"] for ref in refs])
             if report["state"] != "ready":
@@ -3302,6 +3327,10 @@ class LiveEngine:
             parsed["action_sanitized"] = True
             if decision == "execute":
                 parsed["action_decision"] = "none"
+        posture = _speaking_motion(ctx, parsed, action_source, say)
+        if posture:
+            action_text = posture
+            action_source = "posture:" + ctx.config["speakingMotion"]
         event = "action_decided"
         if parsed["gesture"]:
             event = "gesture_selected" if action_text else "gesture_skipped"
@@ -3314,6 +3343,8 @@ class LiveEngine:
         if say_sanitized:
             self._log_live({"event": "say_sanitized_internal_terms", "session_id": session.session_id, "live_id": session.live_id, "turn_id": ctx.turn_id})
         ctx.first = _ReplyPart(say, action_text, parsed, ctx.config)
+        if posture:
+            ctx.first.report["posture"] = ctx.config["speakingMotion"]
         ctx.say = say
         if paired:
             ctx.second, ctx.skip_second = self._plan_second(ctx, action_text, parsed["followup"])
@@ -3620,8 +3651,10 @@ class LiveEngine:
                 "streaming_tts": True,
             })
 
-        def _send_block(pcm: bytes, part: _ReplyPart, seg_info: dict | None = None) -> bool:
-            nonlocal sent, status, error
+        boundary = None
+
+        def _send_block(pcm: bytes, part: _ReplyPart, seg_info: dict) -> bool:
+            nonlocal sent, status, error, boundary
             next_due = None
             for offset in range(0, len(pcm), chunk_bytes):
                 if not self._ctx_valid(ctx):
@@ -3639,11 +3672,14 @@ class LiveEngine:
                     if session.playback is playback:
                         playback["sent_bytes"] = sent
                 _mark_packet(chunk_start)
-                if seg_info is not None:
-                    if seg_info.get("first_packet_s") is None:
-                        seg_info["first_packet_s"] = round(chunk_start - started, 3)
-                    seg_info["last_packet_s"] = round(chunk_start - started, 3)
-                    seg_info["packets"] = int(seg_info.get("packets") or 0) + 1
+                if offset == 0:
+                    seg_info["first_packet_s"] = seg_info["send_start_s"] = round(chunk_start - started, 3)
+                    if boundary is not None:
+                        seg_info["boundary_error_ms"] = round((chunk_start - boundary) * 1000, 1)
+                    # A late producer starts a fresh segment clock, never a burst of catch-up packets.
+                    boundary = chunk_start + len(pcm) / chunk_bytes * interval
+                seg_info["last_packet_s"] = round(chunk_start - started, 3)
+                seg_info["packets"] += 1
                 next_due = self._pace_pcm(
                     ctx, part, interval, offset + chunk_bytes >= len(pcm), next_due, chunk_start)
             return True
@@ -3664,12 +3700,10 @@ class LiveEngine:
                 }
                 pacing["segments"].append(first_info)
                 if _send_block(first_pcm, ctx.first, first_info):
-                    first_end = self._clock()
                     while True:
                         if not self._ctx_valid(ctx):
                             status = "interrupted"
                             break
-                        starve_start = self._clock()
                         try:
                             item = seg_q.get(timeout=0.2)
                         except queue.Empty:
@@ -3697,23 +3731,20 @@ class LiveEngine:
                             "ready_s": round(max(0.0, ready_mono - started), 3),
                             "send_start_s": round(max(0.0, consume_mono - started), 3),
                             "queue_wait_s": round(max(0.0, consume_mono - ready_mono), 3),
-                            "starve_wait_s": round(max(0.0, consume_mono - starve_start), 3),
+                            "starve_wait_s": round(max(0.0, ready_mono - boundary), 3),
                             "first_packet_s": None, "last_packet_s": None, "packets": 0,
                         }
                         pacing["segments"].append(seg_info)
+                        # The last packet can be partial. Count its actual duration once,
+                        # including time already spent sending it or waiting for the producer.
+                        gap = 0.05 if ctx.second and ctx.second.report.get("timing") == "lead" else 0.0
+                        remaining = boundary - gap - self._clock()
+                        if remaining > 0:
+                            self._sleep(remaining)
+                        if not self._ctx_valid(ctx):
+                            status = "interrupted"
+                            break
                         if ctx.second:
-                            # A synthesized segment is not permission to send it. Check the
-                            # turn again and release its subtitle only at this boundary.
-                            if not self._ctx_valid(ctx):
-                                status = "interrupted"
-                                break
-                            gap = 0.05 if ctx.second.report.get("timing") == "lead" else 0.0
-                            # The final packet was sent without its usual inter-packet wait.
-                            # Count the lead time inside that wait, not on top of it.
-                            tail = ((len(first_pcm) - 1) % chunk_bytes + 1) / chunk_bytes
-                            remaining = interval * tail - gap - (self._clock() - first_end)
-                            if remaining > 0:
-                                self._sleep(remaining)
                             failure = self._send_reply_start(ctx, ctx.second, gap)
                             if failure:
                                 if not self._ctx_valid(ctx):

@@ -166,7 +166,8 @@ class SelectionTests(unittest.TestCase):
         self.assertEqual(str(b).count(side["text"]), 1)
         self.assertNotIn("808080", str(b))
         self.assertNotIn("越界", str(b))
-        for kind in ("voice", "closing", "opening", "idle_topic"):
+        self.assertIn(side["text"], str(compose_messages(m, dict(f, kind="voice"), {})))
+        for kind in ("closing", "opening", "idle_topic"):
             self.assertNotIn(side["text"], str(compose_messages(m, dict(f, kind=kind), {})))
         m.finish(21, f, {}, "sent", "收到", prompt=prompt)
         self.assertNotIn(side["text"], str(m.export()) + str(m.history))
@@ -310,6 +311,39 @@ class NamedVoiceRecallTests(unittest.TestCase):
     def _settle(self, m):
         if m.vectors:
             self.assertTrue(wait_until(lambda: m.vectors.worker is None, 2.0, 0.01))
+
+    def test_voice_public_history_and_control_boundaries(self):
+        for mode in ("rules", "vector", "hybrid"):
+            m, fn = self._base(mode)
+            self._settle(m)
+            before = fn.call_count
+            for q in ("刚才谁的职业和圣诞节有关？", "谁说花束订单排满了？"):
+                refs = m.recall(self._voice(q), self.CFG)[1]
+                self.assertEqual([r["source"] for r in refs], [4])
+                self.assertEqual(m.last_search["state"], "public_history")
+            for q in ("老朱是干啥的？", "谁的手机号和花束订单有关？", "换话题，谁说花束订单排满了？"):
+                self.assertEqual(m.recall(self._voice(q), self.CFG)[1], [])
+            self.assertEqual(fn.call_count, before)
+            self.assertFalse(m.recall(self._voice("谁说花束订单排满了？"), config("另一个话题"))[1])
+
+    def test_voice_room_is_transient_private_and_control_isolated(self):
+        m = ShowMemory("A")
+        f = self._voice("刚才大家在聊什么？")
+        f["events"][0]["id"] = 9
+        side = dict(id=8, t=9, speaker="嘉宾", kind="paid", status="pending", text="鲜花订单爆满")
+        for mode in ("window", "clues", "linked"):
+            f["room"] = dict(now=10, mode=mode, events=[side, dict(side, id=7, text="别念我地址")])
+            msgs, clean, _ = compose_messages(m, f, self.CFG)
+            self.assertIn("鲜花订单爆满", str(msgs))
+            self.assertNotIn("别念我地址", str(msgs))
+            self.assertNotIn("鲜花订单爆满", clean)
+            stop = dict(f, events=[dict(f["events"][0], text="停一下")])
+            self.assertNotIn("鲜花订单爆满", str(compose_messages(m, stop, self.CFG)))
+            private = dict(f, events=[dict(f["events"][0], text="老周的手机号是什么？")])
+            self.assertNotIn("鲜花订单爆满", str(compose_messages(m, private, self.CFG)))
+        m.finish(1, f, self.CFG, "sent", "大家在聊礼物。", prompt=clean)
+        self.assertNotIn("刚才大家在聊什么", text(m, focus("观众甲", "你好")))
+        self.assertNotIn("鲜花订单爆满", str(m.export()))
 
     def test_named_voice_correction_uses_local_self_description_all_modes(self):
         for mode in ("rules", "vector", "hybrid"):

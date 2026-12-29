@@ -1247,13 +1247,14 @@ class B2BackendTests(EngineTestBase):
         self.assertTrue(wait_until(lambda: eng.playback_state()["last"]))
         last = eng.playback_state()["last"]
         eng._clock, eng._sleep = time.monotonic, FAST_SLEEP
-        self.assertEqual(times, [0.0, 0.1, 0.13, 0.23])
+        self.assertEqual(times, [0.0, 0.1, 0.15, 0.25])
         pacing = last["pacing"]
         self.assertEqual(pacing["packets"], 4)
         self.assertEqual([s["packets"] for s in pacing["segments"]], [2, 2])
         self.assertEqual(pacing["segments"][0]["first_packet_s"], 0.0)
         self.assertEqual(pacing["segments"][0]["last_packet_s"], 0.1)
-        self.assertEqual(pacing["segments"][1]["first_packet_s"], 0.13)
+        self.assertEqual(pacing["segments"][1]["first_packet_s"], 0.15)
+        self.assertEqual(pacing["segments"][1]["boundary_error_ms"], 0.0)
         self.assertTrue(all("ready_s" in s and "queue_wait_s" in s for s in pacing["segments"]))
         self.assertLessEqual(pacing["max_gap_s"], 0.101)
         log_txt = (root / "rec" / "live_mvp.jsonl").read_text(encoding="utf-8")
@@ -1281,11 +1282,11 @@ class B2BackendTests(EngineTestBase):
                        {"actionTiming": "lead"}, session_id=sid, request_id="req", turn_id="t")
         self.assertTrue(res["ok"], res)
         self.assertTrue(entered.wait(1.0))
-        time.sleep(0.08)
+        time.sleep(0.29)
         gate.set()
         self.assertTrue(wait_until(lambda: eng.playback_state()["last"], 1.5, 0.01))
         pacing = eng.playback_state()["last"]["pacing"]
-        self.assertGreaterEqual(pacing["segments"][1]["starve_wait_s"], 0.05)
+        self.assertGreaterEqual(pacing["segments"][1]["starve_wait_s"], 0.23)
         self.assertGreaterEqual(pacing["max_gap_s"], 0.05)
         self.assertTrue(eng.stop("done", session_id=sid)["ended"])
 
@@ -1675,11 +1676,11 @@ class B2BackendTests(EngineTestBase):
                 self.assertEqual(last["action_report"]["second"]["status"],
                                  {"interrupt":"canceled", "second_action":"failed"}.get(fault, "not_sent"))
 
-    def _check_reply_action(self, focus, reply, expected="", *, streaming=True, thinking=False):
+    def _check_reply_action(self, focus, reply, expected="", *, streaming=True, thinking=False, config=None):
         llm = FakeLLM(reply=reply)
         eng, vidu, _, tts, _ = self.make(llm=llm, streaming_tts=streaming, thinking_action=thinking)
         sid = eng.start(request_id="s", client_id="page")["session_id"]
-        res = eng.turn(focus, {}, session_id=sid, request_id="req", turn_id="turn")
+        res = eng.turn(focus, config or {}, session_id=sid, request_id="req", turn_id="turn")
         self.assertTrue(res["ok"], res)
         self.assertTrue(wait_until(lambda: eng.snapshot(private=True)["turns"] == 1))
         frames = [e["frame"] for e in vidu.frames]
@@ -1695,6 +1696,26 @@ class B2BackendTests(EngineTestBase):
         self.assertIn("action_decision", llm.calls[0][0]["content"])
         self.assertTrue(eng.stop("done", session_id=sid)["ended"])
         return res
+
+    def test_speaking_posture_is_separate_from_requested_gestures(self):
+        reply = dict(say="今晚的节日气氛真好。", action_decision="none", action="none")
+        focus = dict(kind="normal", events=[dict(id=1, speaker="甲", text="今天怎么样？")])
+        for mode, expected in [("off", ""), ("classic", "自然看向镜头"),
+                               ("relaxed", "视线自然落在镜头附近，肩膀放松，随呼吸轻微起伏"), ("invalid", "")]:
+            for kind in ("paid", "normal", "voice", "merged"):
+                res = self._check_reply_action(dict(focus, kind=kind), reply, expected,
+                                               config=dict(speakingMotion=mode, actionTiming="with_pcm"))
+                self.assertEqual(res["action_decision"], "none")
+                self.assertEqual(res["action_report"].get("posture"), mode if expected else None)
+        cfg = dict(speakingMotion="classic")
+        for extra in [dict(action_decision="cancel"), dict(action_decision="decline"), dict(gesture="head_tilt"),
+                      dict(action_decision="execute"), dict(say="不挥手啦。")]:
+            self._check_reply_action(focus, dict(reply, **extra), config=cfg)
+        for msg in ("别挥手", "站起来", "先停一下", "保持不动", "算了", "如果我让你比心呢"):
+            self._check_reply_action(dict(kind="voice", events=[dict(text=msg)]), reply, config=cfg)
+        self._check_reply_action(focus, dict(say="收到。"), config=cfg)
+        self._check_reply_action(focus, dict(reply, action_decision="execute", action="wave"),
+                                 "自然地面向镜头挥挥手", config=cfg)
 
     def test_no_action_from_speech_or_viewer_text(self):
         for kind, text, say in [
