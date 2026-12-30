@@ -323,6 +323,7 @@ function makePage(opts = {}) {
   }
 
   const localStorageData = new Map();
+  if (opts.config) localStorageData.set("vidus3_public_config_v2", JSON.stringify(opts.config));
   if (opts.scenario) localStorageData.set("vidus3_public_scenario_v2", JSON.stringify(opts.scenario));
   const localStorage = {
     getItem(k) { return localStorageData.has(k) ? localStorageData.get(k) : null; },
@@ -2367,8 +2368,10 @@ test('real closing waits for receiver once, blocks new turns, and still allows e
   }
 });
 
-test('a distant scheduled comment allows idle motion, an imminent one suppresses it', async () => {
+test('fixed idle allows distant scheduled comments and yields to imminent ones', async () => {
   const p = makePage({fetch:makeRealBackend().fetch,search:'?mode=timeline&autoopening=0'});
+  p.getEl('cfgIdlePolicy').value = 'fixed';
+  p.click('btnSaveConfig');
   await enterRealMode(p);
   p.click('btnStart');
   const s = p.state();
@@ -2379,6 +2382,85 @@ test('a distant scheduled comment allows idle motion, an imminent one suppresses
   await p.advance(4600);
   eq(p.fetchCallsFor('/api/vidu/control/action').length,1);
   eq(p.errors.length,0);
+});
+
+test('close-up idle defaults to glance, lean and settle, including old saved configs', async () => {
+  const p = makePage({fetch:makeRealBackend().fetch,config:{idleMicroInterval:3}});
+  await enterRealMode(p);
+  eq(p.getEl('cfgIdlePolicy').value,'staged');
+  const actions = () => p.fetchCallsFor('/api/vidu/control/action').map(r=>p.parseBody(r).text);
+  p.click('btnStart');
+  await p.advance(700);
+  eq(actions().length,0);
+  await p.advance(500);
+  eq(actions().length,1);
+  assert(actions()[0].includes('偏头'));
+  eq(p.state().idleActionShown,actions()[0]);
+  await p.advance(4400);
+  eq(actions().length,1);
+  await p.advance(700);
+  eq(actions().length,2);
+  assert(actions()[1].includes('前倾'));
+  await p.advance(5400);
+  eq(actions().length,2);
+  await p.advance(700);
+  eq(actions().length,3);
+  assert(actions()[2].includes('重新坐好'));
+  eq(p.state().idleActionShown,actions()[2]);
+  eq(p.errors.length,0);
+});
+
+test('staged idle yields during generation and speech, then restarts with a glance', async () => {
+  const backend=makeRealBackend();
+  let release;
+  const gate=new Promise(resolve=>{release=resolve});
+  const p=makePage({fetch:async (url,...rest)=>{
+    if(url==='/api/turn') await gate;
+    return backend.fetch(url,...rest);
+  }});
+  await enterRealMode(p);
+  p.click('btnStart');
+  const actions=()=>p.fetchCallsFor('/api/vidu/control/action').map(r=>p.parseBody(r).text);
+  await p.advance(6400);
+  eq(actions().length,2);
+  p.call('injectDanmaku',{speaker:'阿左',text:'我妈往箱子里塞了三袋橘子'},'manual');
+  await p.advance(6200);
+  assert(p.state().thinking);
+  eq(actions().length,2);
+  release();
+  await p.flush(15);
+  const speaking=p.state().speaking;
+  assert(speaking);
+  await p.advance(500);
+  eq(actions().length,2);
+  p.call('finishRealPlaybackFromBackend',speaking.turnId,{status:'sent'});
+  await p.advance(500);
+  eq(actions().length,2);
+  await p.advance(650);
+  eq(actions().length,3);
+  eq(actions()[2],actions()[0]);
+  eq(p.errors.length,0);
+});
+
+test('staged idle skips a scheduled comment, and non-close-up profiles retain fixed timing', async () => {
+  const p=makePage({fetch:makeRealBackend().fetch,search:'?mode=timeline'});
+  await enterRealMode(p);
+  p.click('btnStart');
+  p.state().timelineEnabled=true;
+  p.state().events=[{id:1,t:2.3,speaker:'小雨',text:'要到站了',kind:'normal',status:'scheduled'}];
+  await p.advance(2200);
+  eq(p.fetchCallsFor('/api/vidu/control/action').length,0);
+  for(const profile of ['general_live','ecommerce_presenter']){
+    const q=makePage({fetch:makeRealBackend().fetch,config:{gestureProfile:profile}});
+    await enterRealMode(q);
+    q.click('btnStart');
+    await q.advance(3700);
+    eq(q.fetchCallsFor('/api/vidu/control/action').length,0);
+    await q.advance(700);
+    const calls=q.fetchCallsFor('/api/vidu/control/action');
+    eq(calls.length,1);
+    assert(q.parseBody(calls[0]).text.includes('放松双肩'));
+  }
 });
 
 test('real idle sends periodic type9 micro actions to avoid frozen frame', async () => {
@@ -2398,23 +2480,29 @@ test('real idle sends periodic type9 micro actions to avoid frozen frame', async
   assert(p.errors.length === 0, 'no JS errors: ' + p.errors.join('\n'));
 });
 
-test('idle micro action interval can be set (default 4s)', async () => {
+test('fixed idle interval can be saved and restored (default 4s)', async () => {
   const backend = makeRealBackend({});
   const p = makePage({ fetch: backend.fetch });
   await p.flush(10);
   eq(Number(p.state().config.idleMicroInterval), 4, 'default micro interval 4s');
   p.click('btnOpenAdmin');
+  p.getEl('cfgIdlePolicy').value = 'fixed';
   p.getEl('cfgIdleMicroInterval').value = '3';
   p.click('btnSaveConfig');
   await p.flush(10);
   eq(Number(p.state().config.idleMicroInterval), 3, 'saved micro interval');
+  const restored = makePage({config:JSON.parse(p.sandbox.localStorage.getItem('vidus3_public_config_v2'))});
+  eq(restored.getEl('cfgIdlePolicy').value,'fixed');
+  eq(Number(restored.getEl('cfgIdleMicroInterval').value),3);
   p.click('btnCloseAdmin');
   await enterRealMode(p);
   p.click('btnStart');
   await p.advance(300);
   const n1 = p.fetchCallsFor('/api/vidu/control/action').length;
   eq(n1, 0, 'first micro action waits for the configured interval');
-  await p.advance(3000);
+  await p.advance(2500);
+  eq(p.fetchCallsFor('/api/vidu/control/action').length,0);
+  await p.advance(500);
   const n2 = p.fetchCallsFor('/api/vidu/control/action').length;
   assert(n2 > n1, 'next micro action fires after ~3s: ' + n1 + ' -> ' + n2);
   assert(p.errors.length === 0, 'no JS errors: ' + p.errors.join('\n'));

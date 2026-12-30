@@ -588,7 +588,7 @@
           <label class="f">付费醒目留言规则</label><textarea id="cfgPaidRules" rows="5"></textarea>
         </div>
         <div id="pane-gestures" class="pane" data-group="admin">
-          <p class="sub">动作分三层：① Vidu 自带的头部微动/表情（不可控，交给模型）；② 静默待机动作（Vidu idle_motion，仅不说话时执行，由档案决定）；③ 对话动作库（正常说话时的轻微动作，LLM 从库中按语境选 gesture，系统做冷却与安全检查）。</p>
+          <p class="sub">Vidu 按档案提供基础待机动作。控制台在空闲时追加动作，后端在等待回复时安排思考动作，并检查模型提出的说话手势。</p>
           <label class="f">人物 / 场景动作档案（下一场连接生效）</label>
           <select id="cfgGestureProfile">
             <option value="closeup_emotional_female">近景·情感陪伴女主播</option>
@@ -597,6 +597,14 @@
           </select>
           <div class="row"><button id="btnGestureRefresh" type="button">刷新动作库</button></div>
           <div class="hint" style="margin-top:5px">切换档案后点标题栏“保存配置”或直接重新连接 Vidu；档案在下一场连接生效。当前会议不改热切换。</div>
+          <label class="f" for="cfgIdlePolicy">近景待机策略</label>
+          <select id="cfgIdlePolicy">
+            <option value="staged">D · 先侧看，再前倾（默认）</option>
+            <option value="fixed">B · 固定间隔</option>
+          </select>
+          <div class="hint">D 在进入空闲约 0.8 秒后发出侧看指令，5 秒后前倾，再过 6 秒调整坐姿。画面表现可能滞后。电商和通用档案沿用固定间隔。</div>
+          <label class="f" for="cfgIdleMicroInterval">固定间隔（秒，仅 B 或非近景档案生效）</label>
+          <input type="number" id="cfgIdleMicroInterval" min="1" max="60" value="4" style="max-width:90px">
           <label class="f" for="cfgSpeakingMotion">说话时基础动态（下一轮生效）</label>
           <select id="cfgSpeakingMotion">
             <option value="off">A · 不加基础动态</option>
@@ -730,12 +738,10 @@
             <div class="row" style="margin-top:5px">
               <label class="f" style="margin:0;flex:0 0 auto">静默多少秒后主动起话题</label>
               <input type="number" id="cfgIdleDelay" min="5" max="300" value="20" style="max-width:100px">
-              <label class="f" style="margin:0 0 0 10px;flex:0 0 auto">待机微动作间隔（秒）</label>
-              <input type="number" id="cfgIdleMicroInterval" min="1" max="60" value="4" style="max-width:90px">
             </div>
             <label class="f">冷场话题方向（每行一个，没弹幕时按顺序循环；留空则让 Agent 结合当前主题联想）</label>
             <textarea id="cfgIdleTopics" rows="4"></textarea>
-            <div class="hint" style="margin-top:5px">当前回复结束后开始计时；超过设定秒数没有新弹幕/语音 → 自动生成一次自启话题；说完后继续等下一次。有弹幕/语音到达就取消计时回到正常流程。真实模式会调用 DeepSeek + Qwen TTS，Vidu 仍按秒计费。待机微动作间隔默认 4 秒（真实待机时每 N 秒发一个轻微 type9，即使关闭冷场自启也会执行）。注意：修改后必须点本页底部「保存配置」；「过渡与下播」页的告别引导只用于点击「开始收尾」后，不控制冷场自启。</div>
+            <div class="hint" style="margin-top:5px">当前回复结束后开始计时；超过设定秒数没有新弹幕/语音 → 自动生成一次自启话题；说完后继续等下一次。有弹幕/语音到达就取消计时回到正常流程。真实模式会调用 DeepSeek + Qwen TTS，Vidu 仍按秒计费。待机策略在「动作库」中设置。关闭冷场自启后仍可发送待机动作。注意：修改后必须点本页底部「保存配置」；「过渡与下播」页的告别引导只用于点击「开始收尾」后，不控制冷场自启。</div>
           </div>
           <label class="f">当前节目主题</label><input type="text" id="cfgTheme">
           <label class="f">当前主线 / 任务</label><textarea id="cfgMainline" rows="3"></textarea>
@@ -819,6 +825,10 @@ const IDLE_MOTIONS = [
   '自然偏头，目光向侧面停留片刻，再看回镜头'
 ];
 
+// The close-up idle sequence shares the existing motion prompts with fixed mode.
+const STAGED_IDLE_MOTIONS = [IDLE_MOTIONS[3], IDLE_MOTIONS[0], IDLE_MOTIONS[2]];
+const GENERAL_IDLE_MOTIONS = ['放松双肩，目光扫向一旁再回到镜头', '轻轻点头，上身随呼吸自然放松'];
+
 const DEFAULT_CONFIG = {
   version: 1,
   roleLocked: true,
@@ -835,7 +845,7 @@ const DEFAULT_CONFIG = {
   gestureProfile: 'closeup_emotional_female', speakingMotion: 'classic', actionTiming: 'lead', actionReturn: false, twoPartActions: false, toneMode: 'off',
   idleAutoTopic: true,
   idleDelay: 20,
-  idleMicroInterval: 4,
+  idlePolicy: 'staged', idleMicroInterval: 4,
   idleTopics: "最近有什么想推荐给大家的东西？\n今天有没有遇到一件有意思的小事？",
   endTime: 0,
   wrapWarn: 0,
@@ -1064,6 +1074,7 @@ function fillEditors() {
   el('cfgFarewell').value = state.config.farewell;
   if (el('cfgIdleAuto')) el('cfgIdleAuto').checked = state.config.idleAutoTopic !== false;
   if (el('cfgIdleDelay')) el('cfgIdleDelay').value = state.config.idleDelay ?? 20;
+  el('cfgIdlePolicy').value = state.config.idlePolicy === 'fixed' ? 'fixed' : 'staged';
   if (el('cfgIdleMicroInterval')) el('cfgIdleMicroInterval').value = state.config.idleMicroInterval ?? 4;
   if (el('cfgIdleTopics')) el('cfgIdleTopics').value = state.config.idleTopics || '';
   el('cfgSpeakingMotion').value = ['off','classic','relaxed'].includes(state.config.speakingMotion) ? state.config.speakingMotion : 'off';
@@ -1100,6 +1111,7 @@ function readConfigFromUI() {
   c.farewell = el('cfgFarewell').value.trim();
   c.idleAutoTopic = el('cfgIdleAuto') ? !!el('cfgIdleAuto').checked : true;
   c.idleDelay = Math.max(5, Math.min(300, Number(el('cfgIdleDelay') && el('cfgIdleDelay').value) || 20));
+  c.idlePolicy = el('cfgIdlePolicy').value === 'fixed' ? 'fixed' : 'staged';
   c.idleMicroInterval = Math.max(1, Math.min(60, Number(el('cfgIdleMicroInterval') && el('cfgIdleMicroInterval').value) || 4));
   c.idleTopics = el('cfgIdleTopics') ? el('cfgIdleTopics').value.trim() : '';
   c.speakingMotion = el('cfgSpeakingMotion').value;
@@ -1126,8 +1138,9 @@ function saveConfig(showMsg = true) {
   renderConfigVersion();
   if (showMsg) {
     const savedAt = nowStr();
-    setConfigMsg(`配置已保存为 v${c.version}（${savedAt}）：主题=${c.themeTitle}；冷场自启=${c.idleAutoTopic ? '开/' + c.idleDelay + 's' : '关'}；待机微动作每 ${c.idleMicroInterval}s；下播引导已保存。下一轮/重置生效。`, 'ok');
-    addLog(`已保存配置 v${c.version}：主题=${c.themeTitle}；冷场自启=${c.idleAutoTopic ? '开/' + c.idleDelay + 's' : '关'}；待机微动作每 ${c.idleMicroInterval}s；过渡/下播引导已写入本地。`);
+    const idleLabel = stagedIdle(c) ? 'D · 先侧看' : 'B · 每 ' + c.idleMicroInterval + ' 秒';
+    setConfigMsg(`配置已保存为 v${c.version}（${savedAt}）：主题=${c.themeTitle}；冷场自启=${c.idleAutoTopic ? '开/' + c.idleDelay + 's' : '关'}；待机 ${idleLabel}；下播引导已保存。下一轮/重置生效。`, 'ok');
+    addLog(`已保存配置 v${c.version}：主题=${c.themeTitle}；冷场自启=${c.idleAutoTopic ? '开/' + c.idleDelay + 's' : '关'}；待机 ${idleLabel}；过渡/下播引导已写入本地。`);
     if (el('btnSaveConfig')) {
       const b = el('btnSaveConfig'); const oldText = b.dataset.label || b.textContent;
       b.dataset.label = oldText; b.textContent = '已保存 ✓';
@@ -2563,13 +2576,12 @@ function updateIdle() {
     state.idleSince = state.clock;
     state.nextIdleAt = state.clock + cfg.delay;
     state.idleActionIdx = 0;
-    state.idleActionShown = IDLE_MOTIONS[0] || null;
     addLog(state.realMode
       ? `进入待机：暂时没有可接弹幕；${cfg.delay} 秒后若无新弹幕/语音将主动起话题（Vidu 仍按秒计费，idle_motion 继续执行）。`
       : `进入待机：暂时没有可接弹幕；${cfg.delay} 秒后将自动起一个预演话题（不调用模型/Vidu）。`);
   }
-  // 待机小动作仅作为本地展示占位；真实画面动作仍由 Vidu idle_motion 执行
-  state.idleActionShown = IDLE_MOTIONS[Math.floor(Math.max(0, state.clock - state.idleSince) / 8) % IDLE_MOTIONS.length];
+  // 预演占位不能覆盖真实会话最近一次请求的动作。
+  if (!state.realMode) state.idleActionShown = IDLE_MOTIONS[Math.floor(Math.max(0, state.clock - state.idleSince) / 8) % IDLE_MOTIONS.length];
   if (state.clock >= state.nextIdleAt) startIdleTopic(cfg);
 }
 function setEndingControlMsg(text, cls = '') {
@@ -2881,6 +2893,9 @@ function finishRealPlaybackFromBackend(turnId, last) {
   renderAll();
   if (state.mode === 'running') tick();
 }
+function stagedIdle(config) {
+  return config.gestureProfile === 'closeup_emotional_female' && config.idlePolicy !== 'fixed';
+}
 function maybeSendIdleMicroAction() {
   if (state.mode !== 'running' || !state.realMode || !state.viduSessionId) return;
   if (state.gracefulEnd || state.endingCompleted || state.viduConnecting || state.viduStopping) return;
@@ -2889,17 +2904,25 @@ function maybeSendIdleMicroAction() {
   // Future arrivals should not suppress motion throughout a quiet timeline.
   if ((state.auto.active && state.auto.nextAt <= state.clock + 2) ||
       (state.timelineEnabled && state.events.some(e => e.status === 'scheduled' && e.t <= state.clock + 2))) return;
-  const microInterval = Math.max(1, Math.min(60, Number(state.config.idleMicroInterval) || 4));
-  if (!state.idleMicroAt) { state.idleMicroAt = state.clock + microInterval; return; }
+  const staged = stagedIdle(state.config);
+  const interval = Math.max(1, Math.min(60, Number(state.config.idleMicroInterval) || 4));
+  const list = staged ? STAGED_IDLE_MOTIONS :
+    (state.config.gestureProfile === 'closeup_emotional_female' ? IDLE_MOTIONS : GENERAL_IDLE_MOTIONS);
+  // Every fresh quiet period starts with a glance. Replies reset idleMicroAt.
+  if (!state.idleMicroAt || state.idleMicroList !== list) {
+    if (staged || state.idleMicroList !== list) state.idleMicroActionIdx = 0;
+    state.idleMicroList = list;
+    state.idleMicroAt = state.clock + (staged ? 0.8 : interval);
+    state.idleActionShown = null;
+    return;
+  }
   if (state.clock < state.idleMicroAt) return;
-  state.idleMicroAt = state.clock + microInterval;
-  const list = state.config.gestureProfile === 'closeup_emotional_female'
-    ? IDLE_MOTIONS : ['放松双肩，目光扫向一旁再回到镜头', '轻轻点头，上身随呼吸自然放松'];
-  const index = state.idleMicroActionIdx || 0;
+  const index = state.idleMicroActionIdx++;
   const action = list[index % list.length];
-  state.idleMicroActionIdx = index + 1;
+  const nextDelay = index === 0 ? 5 : 6;
+  state.idleMicroAt = state.clock + (staged ? nextDelay : interval);
   state.idleActionShown = action;
-  addLog(`真实待机微动作（type9，每 ${microInterval}s，防止静默定格）：${action}`);
+  addLog(`真实待机微动作（${staged ? 'D · 分阶段' : 'B · 每 ' + interval + ' 秒'}）：${action}`);
   apiFetch('/api/vidu/control/action', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ text: action, session_id: state.viduSessionId, client_id: state.clientId || '' }),
@@ -4040,7 +4063,7 @@ function renderFocus() {
     if (state.mode === 'running') {
       if (state.idleSince !== null) {
         const nextIn = state.nextIdleAt === null ? 0 : Math.max(0, state.nextIdleAt - state.clock);
-        const idleTitle = state.realMode ? '真实会话待机，仍在计费' : '本地预演';
+        const idleTitle = state.realMode ? '真实会话待机，仍在计费 · 动作请求' : '本地预演';
         const idleCfg = idleTopicSettings();
         const nextTopic = themeDue() ? '切到新主题' : idleCfg.topics[state.idleTopicIndex % idleCfg.topics.length] || '结合当前主题';
         const autoHint = idleCfg.enabled ? `${nextIn.toFixed(1)} 秒后主动聊 · ${esc(nextTopic)}` : '已关闭主动话题';
