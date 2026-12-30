@@ -347,6 +347,11 @@ function renderTurn(t){
   e.append(grid([['首段语气',!method?'—':p.method==='off'?method:[method,tone].filter(Boolean).join(' · ')],
     ['合成段数',fmt(p.segments)],['续句最长等候',p.segments===1?'无需拼接':ms(p.wait)],
     ['最大发包间隔',ms(p.packetGap)],['最长画面间隔',fmt(p.frameGap,' ms')],['画面间隔 ≥ 500 ms',fmt(p.gaps,' 次')]]));
+  if(p.tcpRequested!=null || p.receiveGap!=null){
+    e.append(grid([['观众端入房设置',p.tcpRequested==null?'—':p.tcpRequested?'请求 TCP':'自动选择'],
+      ['已呈现帧最大接收间隔',fmt(p.receiveGap,' ms')]]));
+    e.append(node('small','入房设置仅表示请求。接收间隔按已呈现视频帧的末包到达时间计算，无法单独判断丢包或声音中断。'));
+  }
   if(p.write!=null || p.presentation!=null){
     e.append(grid([['最长写入耗时',ms(p.write)],['送包提前目标',fmt(p.reserve,' ms')],['尾包实际提前',fmt(p.lead,' ms')],
       ['相邻呈帧时间差最大值',fmt(p.presentation,' ms')],['页面回调滞后最大值',fmt(p.callbackLag,' ms')]]));

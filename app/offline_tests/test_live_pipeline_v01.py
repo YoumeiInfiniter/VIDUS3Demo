@@ -1205,8 +1205,26 @@ class B2BackendTests(EngineTestBase):
                 self.assertEqual(last["action_report"]["offset_ms"], 180)
                 self.assertTrue(eng.stop("done", session_id=res["session_id"])["ended"])
 
+    def test_optional_tail_reserve_is_local_to_the_end_and_preserves_completion(self):
+        for size, enabled, target in [(482744, True, 460), (192000, True, 460),
+                                      (191998, True, 300), (482744, False, 0)]:
+            with self.subTest(size=size, enabled=enabled):
+                eng, _, res, last, trace = self._timed_action(
+                    {"audioReserve": enabled, "tailReserve": True, "actionTiming": "after_pcm"}, size=size)
+                times = [v for k, v in trace if k == "pcm"]
+                gaps = [round((b-a)*1000) for a,b in zip(times, times[1:])]
+                self.assertEqual(len(times), (size+4799)//4800)
+                self.assertEqual(gaps[-16:-8], [80 if target == 460 else 100]*8)
+                self.assertEqual(gaps[-8:], [100]*8)
+                self.assertEqual(last["pacing"]["reserve_target_ms"], target)
+                self.assertAlmostEqual(times[-1]-times[0], len(gaps)*.1-target/1000)
+                self.assertAlmostEqual(last["ended_mono"]-times[0], len(gaps)*.1)
+                self.assertEqual(last["sent_bytes"], size)
+                self.assertEqual(last["action_report"]["offset_ms"], 180)
+                self.assertTrue(eng.stop("done", session_id=res["session_id"])["ended"])
+
     def test_audio_reserve_interrupt_during_send_and_after_final_packet(self):
-        for target in (12, 20):
+        for target in (12, 20, 88, 101):
             def stop_next_sleep(kind, eng, sid, trace):
                 if kind != "pcm" or sum(k == "pcm" for k, _ in trace) != target:
                     return
@@ -1217,7 +1235,8 @@ class B2BackendTests(EngineTestBase):
                     eng.interrupt(session_id=sid, turn_id="t", reason="ptt")
                 eng._sleep = interrupt
             eng, _, res, last, trace = self._timed_action(
-                {"audioReserve": True}, size=96000, hook=stop_next_sleep)
+                {"audioReserve": True, "tailReserve": target > 20},
+                size=482744 if target > 20 else 96000, hook=stop_next_sleep)
             self.assertEqual(last["status"], "interrupted")
             self.assertEqual(last["pacing"]["packets"], target)
             self.assertEqual(sum(k == 7 for k, _ in trace), 1)
@@ -1228,7 +1247,7 @@ class B2BackendTests(EngineTestBase):
         reply = dict(say="阿左，三袋橘子正好够你从杭州一路吃到北京了。" * 5,
                      action_decision="none", action="none", emotion="neutral", song=False)
         eng, _, res, last, _ = self._timed_action(
-            {"audioReserve": True}, size=96000, reply=reply)
+            {"audioReserve": True, "tailReserve": True}, size=96000, reply=reply)
         self.assertGreater(res["segments"], 1)
         self.assertEqual(last["pacing"]["reserve_target_ms"], 0)
         self.assertEqual(last["pacing"]["segments"][1]["first_packet_s"], 2)

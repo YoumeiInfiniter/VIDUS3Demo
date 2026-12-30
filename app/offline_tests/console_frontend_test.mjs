@@ -235,6 +235,7 @@ function makePage(opts = {}) {
       return FakeRtcEngine.current;
     }
     _missing(m) { return (this.behavior.missing || []).includes(m); }
+    setParameter(s) { this.calls.push(['setParameter',s]); }
     on(event, cb) { if (this._missing('on')) throw new Error('no on'); this.handlers.set(event, cb); this.calls.push(['on', event]); }
     emit(event, ...args) { const cb = this.handlers.get(event); if (cb) return cb(...args); }
     setChannelProfile(v) { if (this.behavior.roleError) throw new Error(this.behavior.roleError); this.calls.push(['setChannelProfile', v]); }
@@ -662,7 +663,14 @@ test('D keeps a linked place and its source together, rejecting a separate story
 test('audio reserve can be disabled and stable playback panels do not redraw', () => {
   const p=makePage({}), s=p.state();
   eq(p.call('readConfigFromUI').audioReserve,true);
+  eq(p.call('readConfigFromUI').tailReserve,false);
+  eq(p.call('readConfigFromUI').viewerTcp,true);
+  p.setChecked('cfgTailReserve',true);
+  eq(p.call('readConfigFromUI').tailReserve,true);
   p.setChecked('cfgAudioReserve',false);
+  p.getEl('cfgAudioReserve').onchange();
+  eq(p.getEl('cfgTailReserve').disabled,true);
+  eq(p.call('readConfigFromUI').tailReserve,false);
   p.click('btnSaveConfig');
   eq(p.call('deliveryConfig',s.config).audioReserve,false);
   let writes=0;
@@ -691,7 +699,8 @@ test('frame diagnostics isolate the active visible turn and include audio packet
   s.viduJoined=true;
   s.speaking={turnId:'a'};
   p.call('watchTurnFrames',s.speaking);
-  callback(1050,{presentationTime:1040}); callback(1700,{presentationTime:1680});
+  callback(1050,{presentationTime:1040,receiveTime:804}); callback(1700,{presentationTime:1680,receiveTime:1476});
+  eq(s.speaking.frames.receiveGap,672);
   eq(s.speaking.frames.presentationGap,640);
   p.call('finishRealPlaybackFromBackend','old',{});
   eq(canceled,undefined);
@@ -2350,6 +2359,26 @@ test('idle clock ticks leave the audience list intact while edits, status and re
   s.events=[];
   p.call('renderEventList');
   includes(html,'等待第一条弹幕');
+});
+
+test('viewer TCP preference is set before joining, optional and safe on older SDKs', async () => {
+  for(const [enable,missing] of [[false,false],[true,false],[true,true]]){
+    const p=makePage({fetch:makeRealBackend().fetch,rtc:{missing:missing?['setParameter']:[]}});
+    p.setChecked('cfgViewerTcp',enable);
+    p.click('btnSaveConfig');
+    await enterRealMode(p);
+    const calls=p.rtc().calls;
+    const idx=calls.findIndex(c=>c[0]==='setParameter');
+    eq(p.state().viewerTcpRequested,enable&&!missing);
+    if(enable&&!missing){
+      assert(idx>=0 && idx<calls.findIndex(c=>c[0]==='joinChannel'));
+      eq(JSON.parse(calls[idx][1]).net.useTCP,true);
+    }else eq(idx,-1);
+    p.setChecked('cfgViewerTcp',!enable);
+    p.click('btnSaveConfig');
+    eq(p.state().viewerTcpRequested,enable&&!missing);
+    eq(calls.filter(c=>c[0]==='joinChannel').length,1);
+  }
 });
 
 test('visible viewer sends counters only, hidden sample is discarded', async () => {

@@ -659,6 +659,8 @@
           </div>
           <label class="lockbar"><input type="checkbox" id="cfgAudioReserve"> 语音提前送包（默认开启，下一轮生效）</label>
           <div class="hint">单段语音达到 2 秒时，逐步提前最多 300 毫秒送出音频，缓解短时发送抖动。语速不变，打断后可能有更多余音。</div>
+          <label class="lockbar"><input type="checkbox" id="cfgTailReserve"> 加强句尾预送（实验，默认关闭）</label>
+          <div class="hint">需开启语音提前送包。单段达到 4 秒时，仅在末段额外预送 160 毫秒。可能增加打断余音，实际听感待验证。</div>
           <label class="f" for="voiceActionTiming">回应动作时机（与动作库共用）</label>
           <select id="voiceActionTiming"></select>
           <div class="hint">所有语气均可搭配「跟随语音首包」。每段首包发送成功就发已选动作，实际画面可能有延迟。请在页底点「保存配置」。</div>
@@ -781,6 +783,8 @@
           <label class="f">配置修改记录</label><div id="configLog" class="log" style="max-height:180px;margin-top:4px"></div>
         </div>
         <div id="pane-viducontrol" class="pane" data-group="admin">
+          <label class="lockbar"><input type="checkbox" id="cfgViewerTcp"> 观众端优先使用 TCP（默认开启，保存后下次入房生效）</label>
+          <div class="hint">用于缓解短时画面冻结。网络拥堵时可能增加延迟或无法入房，取消勾选可恢复 SDK 自动选择。切换不会自动重连。</div>
           <p class="sub">直接向 Vidu 组件版发送底层控制，绕过 LLM 先验证 Vidu 本身能力（需已连接真实会话）。普通对话里的动作请求已通过模型 <code>motion</code> 字段接入；背景切换需要参考图，建议在这里直接测。</p>
           <label class="f">动作指令（Vidu type=9 自由文本，如：站起来，对着镜头挥挥手）</label>
           <div class="row">
@@ -849,7 +853,8 @@ const DEFAULT_CONFIG = {
   gestureProfile: 'closeup_emotional_female', speakingMotion: 'classic', actionTiming: 'lead', actionReturn: false, twoPartActions: false, toneMode: 'off',
   idleAutoTopic: true,
   idleDelay: 20,
-  idlePolicy: 'staged', idleMicroInterval: 4, coordinateMotions: false, audioReserve: true,
+  idlePolicy: 'staged', idleMicroInterval: 4, coordinateMotions: false,
+  audioReserve: true, tailReserve: false, viewerTcp: true,
   idleTopics: "最近有什么想推荐给大家的东西？\n今天有没有遇到一件有意思的小事？",
   endTime: 0,
   wrapWarn: 0,
@@ -1079,6 +1084,9 @@ function fillEditors() {
   if (el('cfgIdleAuto')) el('cfgIdleAuto').checked = state.config.idleAutoTopic !== false;
   if (el('cfgIdleDelay')) el('cfgIdleDelay').value = state.config.idleDelay ?? 20;
   el('cfgAudioReserve').checked = state.config.audioReserve !== false;
+  el('cfgTailReserve').checked = state.config.tailReserve === true;
+  el('cfgTailReserve').disabled = !el('cfgAudioReserve').checked;
+  el('cfgViewerTcp').checked = state.config.viewerTcp === true;
   el('cfgCoordinateMotions').checked = state.config.coordinateMotions === true;
   el('cfgIdlePolicy').value = state.config.idlePolicy === 'fixed' ? 'fixed' : 'staged';
   if (el('cfgIdleMicroInterval')) el('cfgIdleMicroInterval').value = state.config.idleMicroInterval ?? 4;
@@ -1118,6 +1126,8 @@ function readConfigFromUI() {
   c.idleAutoTopic = el('cfgIdleAuto') ? !!el('cfgIdleAuto').checked : true;
   c.idleDelay = Math.max(5, Math.min(300, Number(el('cfgIdleDelay') && el('cfgIdleDelay').value) || 20));
   c.audioReserve = el('cfgAudioReserve').checked;
+  c.tailReserve = c.audioReserve && el('cfgTailReserve').checked;
+  c.viewerTcp = el('cfgViewerTcp').checked;
   c.coordinateMotions = el('cfgCoordinateMotions').checked;
   c.idlePolicy = el('cfgIdlePolicy').value === 'fixed' ? 'fixed' : 'staged';
   c.idleMicroInterval = Math.max(1, Math.min(60, Number(el('cfgIdleMicroInterval') && el('cfgIdleMicroInterval').value) || 4));
@@ -2843,7 +2853,8 @@ async function pollRealPlayback() {
 function watchTurnFrames(turn) {
   const video = el('remoteVideo');
   if (!video?.requestVideoFrameCallback || !state.viduJoined || document.hidden) return;
-  const stats = turn.frames = {count:0, gaps:0, max:0, last:performance.now(), hidden:false};
+  const stats = turn.frames = {count:0, gaps:0, max:0, last:performance.now(), hidden:false,
+    tcpRequested:state.viewerTcpRequested};
   const binding = state.rtcBindToken;
   function frame(now, meta) {
     if (turn !== state.speaking || binding !== state.rtcBindToken || !state.viduJoined) return;
@@ -2853,6 +2864,10 @@ function watchTurnFrames(turn) {
     if (gap >= 500) stats.gaps++;
     // Compare gaps in video presentation with gaps between JS callbacks.
     // Keep only maxima, never frame contents or remote timestamps.
+    if (Number.isFinite(meta?.receiveTime) && Number.isFinite(stats.received)) {
+      stats.receiveGap = Math.max(stats.receiveGap || 0, meta.receiveTime - stats.received);
+    }
+    stats.received = meta?.receiveTime;
     if (Number.isFinite(meta?.presentationTime)) {
       if (Number.isFinite(stats.presented)) {
         stats.presentationGap = Math.max(stats.presentationGap || 0, meta.presentationTime - stats.presented);
@@ -2879,6 +2894,8 @@ function reportTurnFrames(turn, last) {
     method:'POST',headers:{'Content-Type':'application/json'},
     body:JSON.stringify({session_id:state.viduSessionId,client_id:state.clientId,turn_id:turn.turnId,
       presentation_ms:stats.presentationGap == null ? undefined : Math.round(stats.presentationGap),
+      receive_gap_ms:stats.receiveGap == null ? undefined : Math.round(stats.receiveGap),
+      tcp_requested:stats.tcpRequested,
       callback_lag_ms:stats.callbackLag == null ? undefined : Math.round(stats.callbackLag),
       callbacks:stats.count,max_ms:max,gaps:stats.gaps + Number(tail >= 500)})
   }).catch(() => {});
@@ -3319,6 +3336,19 @@ function renderViduInfo() {
     el('viduInfo').textContent = `真实连接按秒计费，暂停仍计费。${sessionLimitText()}。`;
   }
 }
+// AliRTC Web 7.3.4 supports this optional subscription hint. The selected
+// candidate can differ. Do not change the SDP or reconnect a paid session.
+function requestViewerTcp(engine) {
+  if (state.config.viewerTcp !== true) return false;
+  try {
+    engine.setParameter(JSON.stringify({net:{useTCP:true}}));
+    addLog('已请求观众端优先使用 TCP，实际线路取决于 RTC 协商。');
+    return true;
+  } catch {
+    addLog('当前 RTC SDK 未接受 TCP 设置，沿用默认线路。');
+    return false;
+  }
+}
 async function joinRtcViewer(rtc, sessionId, connectToken) {
   if (!window.AliRtcEngine) throw new Error('AliRTC SDK 未加载');
   const check = await window.AliRtcEngine.isSupported();
@@ -3336,6 +3366,7 @@ async function joinRtcViewer(rtc, sessionId, connectToken) {
   const rtcToken = state.rtcBindToken;
   const isCurrentRtc = () => rtcToken === state.rtcBindToken && state.viduSessionId === sessionId && connectToken === state.connectToken;
   state.rtcStage = 'joining';
+  state.viewerTcpRequested = requestViewerTcp(engine);
   engine.on('videoSubscribeStateChanged', (userId, oldState, newState) => {
     if (!isCurrentRtc()) { addLog('已忽略旧 RTC 会话的视频订阅事件。'); return; }
     addLog(`数字人视频订阅状态：${oldState} → ${newState}`);
@@ -4364,6 +4395,10 @@ function wire() {
       });
     });
   });
+  el('cfgAudioReserve').onchange = () => {
+    el('cfgTailReserve').disabled = !el('cfgAudioReserve').checked;
+    if (!el('cfgAudioReserve').checked) el('cfgTailReserve').checked = false;
+  };
   el('btnSaveConfig').onclick = () => saveConfig(true);
   el('btnResetConfig').onclick = () => {
     state.config = JSON.parse(JSON.stringify(DEFAULT_CONFIG));

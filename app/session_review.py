@@ -301,6 +301,8 @@ def _turn(n, mem, rows, search, notes, invalid, inferred):
                 playback=dict(reserve=_num(pacing.get("reserve_target_ms")), write=_num(pacing.get("max_write_s")),
                               lead=_offset(pacing.get("last_lead_ms")),
                               presentation=_num(frames.get("presentation_ms")), callbackLag=_num(frames.get("callback_lag_ms")),
+                              receiveGap=_num(frames.get("receive_gap_ms")),
+                              tcpRequested=frames.get("tcp_requested") if type(frames.get("tcp_requested")) is bool else None,
                               packetGap=_num(pacing.get("max_gap_s")), wait=wait,
                               count=_num(frames.get("callbacks")), frameGap=_num(frames.get("max_ms")),
                               gaps=_num(frames.get("gaps")), segments=_num(t.get("segments")),

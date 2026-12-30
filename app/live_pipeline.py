@@ -92,6 +92,8 @@ ACK_TIMEOUT_SECONDS = _env_float("VIDU_ACK_TIMEOUT_SECONDS", 15.0)
 REPLY_ACTION_DELAY_S = 0.180
 PCM_ADVANCE_STEPS = 15
 PCM_ADVANCE_STEP_MS = 20
+PCM_TAIL_STEPS = 8
+PCM_TAIL_STEADY_PACKETS = 8
 PCM_CHUNK_BYTES = int(os.environ.get("VIDU_PCM_CHUNK_BYTES", "4800") or 4800)
 PCM_CHUNK_INTERVAL_SECONDS = float(os.environ.get("VIDU_PCM_CHUNK_INTERVAL", "0.1") or 0.1)
 PCM_TAIL_CHUNKS = int(os.environ.get("VIDU_PCM_TAIL_CHUNKS", "8") or 8)
@@ -226,7 +228,8 @@ def _sanitize_show_config(config) -> dict:
     if not isinstance(config, dict):
         return {}
     keys = (
-        "memoryMode", "naturalChat", "audioReserve", "version", "roleLocked", "personality", "style", "redLines", "paidRules",
+        "memoryMode", "naturalChat", "audioReserve", "tailReserve", "viewerTcp",
+        "version", "roleLocked", "personality", "style", "redLines", "paidRules",
         "themeTitle", "mainline", "queue", "opening", "transition", "farewell",
         "coordinateMotions", "idlePolicy", "idleMicroInterval", "idleAutoTopic", "idleDelay", "idleTopics", "gestureProfile", "speakingMotion", "actionTiming", "actionReturn", "twoPartActions", "toneMode", "songAvailable",
     )
@@ -1416,7 +1419,9 @@ class LiveEngine:
     def report_viewer_frames(self, body: dict) -> bool:
         """One numeric sample per completed turn. Never extends the client lease."""
         keys = ("callbacks", "max_ms", "gaps") + tuple(
-            k for k in ("presentation_ms", "callback_lag_ms") if k in body)
+            k for k in ("presentation_ms", "callback_lag_ms", "receive_gap_ms") if k in body)
+        if "tcp_requested" in body and type(body["tcp_requested"]) is not bool:
+            return False
         if not all(type(body.get(k)) is int and 0 <= body[k] <= 3_600_000 for k in keys):
             return False
         if body["gaps"] > body["callbacks"] + 1:
@@ -1431,6 +1436,8 @@ class LiveEngine:
                     or last.get("frames_reported")):
                 return False
             last["frames_reported"] = True
+        if "tcp_requested" in body:
+            keys += ("tcp_requested",)
         self._log_live(dict(event="viewer_frames", session_id=s.session_id, turn_id=last["turn_id"],
                             **{k: body[k] for k in keys}))
         return True
@@ -3723,13 +3730,15 @@ class LiveEngine:
         # Keep the opening/action deadlines and all inter-segment boundaries intact.
         reserve = (ctx.config.get("audioReserve") is True and not rest_segments
                    and first_duration >= 2 and chunk_bytes == 4800 and interval == 0.1)
+        tail_steps = PCM_TAIL_STEPS if reserve and first_duration >= 4 and ctx.config.get("tailReserve") is True else 0
+        last_index = (len(first_pcm) - 1) // chunk_bytes
         last_due = None
         seg_q: queue.Queue = queue.Queue()
         _END = object()
         pacing = {
             "segments": [], "packets": 0, "first_packet_s": None, "last_packet_s": None,
             "max_gap_s": 0.0, "tail_sleep_s": 0.0, "max_write_s": 0.0,
-            "reserve_target_ms": PCM_ADVANCE_STEPS * PCM_ADVANCE_STEP_MS if reserve else 0,
+            "reserve_target_ms": (PCM_ADVANCE_STEPS + tail_steps) * PCM_ADVANCE_STEP_MS if reserve else 0,
             "last_lead_ms": None,
         }
         last_packet_clock = {"t": None}
@@ -3796,10 +3805,14 @@ class LiveEngine:
                 pacing["max_write_s"] = max(pacing["max_write_s"], round(written - chunk_start, 4))
                 if reserve:
                     if offset == 0:
-                        last_due = chunk_start + ((len(pcm) - 1) // chunk_bytes) * interval
+                        last_due = chunk_start + last_index * interval
                     # Send packets 5..19 at 80 ms intervals, then resume 100 ms.
                     # Only adjust deadlines, never resample or duplicate the PCM.
-                    if 3 <= offset // chunk_bytes < 3 + PCM_ADVANCE_STEPS:
+                    # In the optional tail trial, build extra headroom 16..9
+                    # intervals before the final packet. Keep the last 8 steady.
+                    index = offset // chunk_bytes
+                    if (3 <= index < 3 + PCM_ADVANCE_STEPS
+                            or 0 < last_index - index - PCM_TAIL_STEADY_PACKETS <= tail_steps):
                         next_due -= PCM_ADVANCE_STEP_MS / 1000
                     if offset + chunk_bytes >= len(pcm):
                         pacing["last_lead_ms"] = round((last_due - written) * 1000)
