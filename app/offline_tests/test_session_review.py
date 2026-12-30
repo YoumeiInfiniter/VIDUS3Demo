@@ -150,9 +150,9 @@ class DispatchTests(EngineTestBase):
         eng.turn(focus("小雨", "车到站了"), {}, session_id=sid, turn_id="t", request_id="q")
         self.assertTrue(wait_until(lambda: eng.playback_state()["last"] is not None))
         sample = dict(session_id=sid, client_id="p", turn_id="t", callbacks=19, max_ms=559,
-                      gaps=1, extra="不留原文")
+                      gaps=1, presentation_ms=543, callback_lag_ms=16, extra="不留原文")
         for bad in [dict(session_id="old"), dict(client_id="other"), dict(turn_id="old"),
-                    dict(callbacks=True), dict(gaps=80), dict(max_ms=-1)]:
+                    dict(callback_lag_ms=-1), dict(presentation_ms=True), dict(callbacks=True), dict(gaps=80), dict(max_ms=-1)]:
             self.assertFalse(eng.report_viewer_frames(sample | bad))
         self.assertTrue(eng.report_viewer_frames(sample))
         self.assertFalse(eng.report_viewer_frames(sample))
@@ -161,6 +161,10 @@ class DispatchTests(EngineTestBase):
         folder = next(archives.glob("*-"+sid))
         row, = review.detail(archives,folder.name)["turns"]
         self.assertEqual(row["playback"]["frameGap"],559)
+        self.assertEqual(row["playback"]["presentation"],543)
+        self.assertEqual(row["playback"]["callbackLag"],16)
+        self.assertEqual(row["playback"]["reserve"],0)
+        self.assertIsNotNone(row["playback"]["write"])
         self.assertEqual(row["playback"]["gaps"],1)
         self.assertNotIn("不留原文",(folder/"events.jsonl").read_text())
 

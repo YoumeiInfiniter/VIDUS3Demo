@@ -90,6 +90,8 @@ TURN_WAIT_SECONDS = _env_float("VIDU_TURN_WAIT_SECONDS", 90.0)
 VERIFY_TIMEOUT_SECONDS = _env_float("VIDU_VERIFY_TIMEOUT_SECONDS", 8.0)
 ACK_TIMEOUT_SECONDS = _env_float("VIDU_ACK_TIMEOUT_SECONDS", 15.0)
 REPLY_ACTION_DELAY_S = 0.180
+PCM_ADVANCE_STEPS = 15
+PCM_ADVANCE_STEP_MS = 20
 PCM_CHUNK_BYTES = int(os.environ.get("VIDU_PCM_CHUNK_BYTES", "4800") or 4800)
 PCM_CHUNK_INTERVAL_SECONDS = float(os.environ.get("VIDU_PCM_CHUNK_INTERVAL", "0.1") or 0.1)
 PCM_TAIL_CHUNKS = int(os.environ.get("VIDU_PCM_TAIL_CHUNKS", "8") or 8)
@@ -224,7 +226,7 @@ def _sanitize_show_config(config) -> dict:
     if not isinstance(config, dict):
         return {}
     keys = (
-        "memoryMode", "naturalChat", "version", "roleLocked", "personality", "style", "redLines", "paidRules",
+        "memoryMode", "naturalChat", "audioReserve", "version", "roleLocked", "personality", "style", "redLines", "paidRules",
         "themeTitle", "mainline", "queue", "opening", "transition", "farewell",
         "coordinateMotions", "idlePolicy", "idleMicroInterval", "idleAutoTopic", "idleDelay", "idleTopics", "gestureProfile", "speakingMotion", "actionTiming", "actionReturn", "twoPartActions", "toneMode", "songAvailable",
     )
@@ -1413,7 +1415,8 @@ class LiveEngine:
 
     def report_viewer_frames(self, body: dict) -> bool:
         """One numeric sample per completed turn. Never extends the client lease."""
-        keys = ("callbacks", "max_ms", "gaps")
+        keys = ("callbacks", "max_ms", "gaps") + tuple(
+            k for k in ("presentation_ms", "callback_lag_ms") if k in body)
         if not all(type(body.get(k)) is int and 0 <= body[k] <= 3_600_000 for k in keys):
             return False
         if body["gaps"] > body["callbacks"] + 1:
@@ -3716,11 +3719,18 @@ class LiveEngine:
         interval = max(0.0, self._pcm_chunk_interval_s)
         total_pcm_bytes = len(first_pcm)
         actual_duration = first_duration
+        # Only advance complete single utterances on the normal 100 ms clock.
+        # Keep the opening/action deadlines and all inter-segment boundaries intact.
+        reserve = (ctx.config.get("audioReserve") is True and not rest_segments
+                   and first_duration >= 2 and chunk_bytes == 4800 and interval == 0.1)
+        last_due = None
         seg_q: queue.Queue = queue.Queue()
         _END = object()
         pacing = {
             "segments": [], "packets": 0, "first_packet_s": None, "last_packet_s": None,
-            "max_gap_s": 0.0, "tail_sleep_s": 0.0,
+            "max_gap_s": 0.0, "tail_sleep_s": 0.0, "max_write_s": 0.0,
+            "reserve_target_ms": PCM_ADVANCE_STEPS * PCM_ADVANCE_STEP_MS if reserve else 0,
+            "last_lead_ms": None,
         }
         last_packet_clock = {"t": None}
 
@@ -3769,7 +3779,7 @@ class LiveEngine:
         boundary = None
 
         def _send_block(pcm: bytes, part: _ReplyPart, seg_info: dict) -> bool:
-            nonlocal sent, status, error, boundary
+            nonlocal sent, status, error, boundary, last_due
             next_due = None
             for offset in range(0, len(pcm), chunk_bytes):
                 if not self._ctx_valid(ctx):
@@ -3782,6 +3792,17 @@ class LiveEngine:
                     if status == "error":
                         error = "ws_send_failed"
                     return False
+                written = self._clock()
+                pacing["max_write_s"] = max(pacing["max_write_s"], round(written - chunk_start, 4))
+                if reserve:
+                    if offset == 0:
+                        last_due = chunk_start + ((len(pcm) - 1) // chunk_bytes) * interval
+                    # Send packets 5..19 at 80 ms intervals, then resume 100 ms.
+                    # Only adjust deadlines, never resample or duplicate the PCM.
+                    if 3 <= offset // chunk_bytes < 3 + PCM_ADVANCE_STEPS:
+                        next_due -= PCM_ADVANCE_STEP_MS / 1000
+                    if offset + chunk_bytes >= len(pcm):
+                        pacing["last_lead_ms"] = round((last_due - written) * 1000)
                 sent += len(chunk)
                 with self._lock:
                     if session.playback is playback:
@@ -3872,6 +3893,13 @@ class LiveEngine:
                 status = "sent"
             if status == "sent":
                 tail_start = self._clock()
+                # Don't report completion or start the next turn earlier. Preserve
+                # interruptibility and spend only the lead actually left at the end.
+                remaining_lead = max(0.0, last_due - tail_start) if last_due is not None else 0.0
+                while remaining_lead > 0 and self._ctx_valid(ctx):
+                    step = min(interval, remaining_lead)
+                    self._sleep(step)
+                    remaining_lead -= step
                 for _ in range(max(0, self._pcm_tail_chunks)):
                     if not self._ctx_valid(ctx):
                         status = "interrupted_after_send"

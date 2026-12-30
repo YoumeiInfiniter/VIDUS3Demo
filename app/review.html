@@ -347,6 +347,11 @@ function renderTurn(t){
   e.append(grid([['首段语气',!method?'—':p.method==='off'?method:[method,tone].filter(Boolean).join(' · ')],
     ['合成段数',fmt(p.segments)],['续句最长等候',p.segments===1?'无需拼接':ms(p.wait)],
     ['最大发包间隔',ms(p.packetGap)],['最长画面间隔',fmt(p.frameGap,' ms')],['画面间隔 ≥ 500 ms',fmt(p.gaps,' 次')]]));
+  if(p.write!=null || p.presentation!=null){
+    e.append(grid([['最长写入耗时',ms(p.write)],['送包提前目标',fmt(p.reserve,' ms')],['尾包实际提前',fmt(p.lead,' ms')],
+      ['相邻呈帧时间差最大值',fmt(p.presentation,' ms')],['页面回调滞后最大值',fmt(p.callbackLag,' ms')]]));
+    e.append(node('small','写入含发送锁等待。提前量为相对原节拍的本地时间差，负值表示晚发。呈帧时间差取自浏览器实际回调的帧，回调滞后较大时应同时检查页面负载。'));
+  }
   if(p.tempo?.length)e.append(node('small','语速微调倍数（按触发顺序） '+p.tempo.map(v=>fmt(v,'×')).join('、')));
   e.append(node('small','续句等候记录下一段音频未及时合成的时长。画面间隔来自本机前台浏览器呈帧回调，受页面调度影响。缺失显示 —，不能据此判断观众实际听感。'));
 }

@@ -659,6 +659,30 @@ test('D keeps a linked place and its source together, rejecting a separate story
   for (const kind of ['opening','idle_topic','closing']) eq(p.call('roomSnapshot',{...f,kind}),undefined);
 });
 
+test('audio reserve can be disabled and stable playback panels do not redraw', () => {
+  const p=makePage({}), s=p.state();
+  eq(p.call('readConfigFromUI').audioReserve,true);
+  p.setChecked('cfgAudioReserve',false);
+  p.click('btnSaveConfig');
+  eq(p.call('deliveryConfig',s.config).audioReserve,false);
+  let writes=0;
+  for (const id of ['focusCard','statGrid']) {
+    const node=p.getEl(id);
+    let content=node.innerHTML;
+    Object.defineProperty(node,'innerHTML',{get:()=>content,set:v=>{writes++;content=v}});
+  }
+  s.focus={kind:'normal',events:[{speaker:'阿左',text:'我妈给我带了三袋橘子'}]};
+  s.speaking={real:true,reply:'这一路够吃了'};
+  p.call('renderAll');
+  const first=writes;
+  for(let i=0;i<25;i++) p.call('renderAll');
+  eq(writes,first);
+  s.speaking.reply='全车都知道你妈疼你了';
+  p.call('renderAll');
+  eq(writes,first+1);
+  includes(p.getEl('focusCard').innerHTML,'全车');
+});
+
 test('frame diagnostics isolate the active visible turn and include audio packet timing', () => {
   const p=makePage({}), s=p.state(), v=p.getEl('remoteVideo');
   let callback, canceled;
@@ -667,7 +691,8 @@ test('frame diagnostics isolate the active visible turn and include audio packet
   s.viduJoined=true;
   s.speaking={turnId:'a'};
   p.call('watchTurnFrames',s.speaking);
-  callback(1050); callback(1700);
+  callback(1050,{presentationTime:1040}); callback(1700,{presentationTime:1680});
+  eq(s.speaking.frames.presentationGap,640);
   p.call('finishRealPlaybackFromBackend','old',{});
   eq(canceled,undefined);
   p.call('finishRealPlaybackFromBackend','a',{status:'sent',pacing:{max_gap_s:0.107}});

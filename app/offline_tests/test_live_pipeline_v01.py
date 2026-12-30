@@ -1187,6 +1187,53 @@ class B2BackendTests(EngineTestBase):
                     self.assertEqual(last["sent_bytes"], 19200)
                     self.assertTrue(eng.stop("done", session_id=res["session_id"])["ended"])
 
+    def test_single_reply_audio_reserve_keeps_opening_and_completion_deadlines(self):
+        for enabled, size, lead in [(False, 482744, 0), (True, 482744, 300), (True, 95998, 0)]:
+            with self.subTest(enabled=enabled, size=size):
+                eng, _, res, last, trace = self._timed_action(
+                    {"audioReserve": enabled, "actionTiming": "after_pcm"}, size=size)
+                times = [v for k,v in trace if k=="pcm"]
+                sent = [round(t-times[0], 3) for t in times]
+                end = (size-1)//4800 * 0.1
+                self.assertEqual(sent[:4], [0, .1, .2, .3])
+                self.assertAlmostEqual(sent[-1], end - lead/1000)
+                self.assertTrue(all(.079 < y-x < .101 for x,y in zip(sent,sent[1:])))
+                self.assertEqual(last["sent_bytes"], size)
+                self.assertEqual(last["pacing"]["reserve_target_ms"], lead)
+                self.assertEqual(last["pacing"]["last_lead_ms"], lead or None)
+                self.assertAlmostEqual(last["ended_mono"]-times[0], end)
+                self.assertEqual(last["action_report"]["offset_ms"], 180)
+                self.assertTrue(eng.stop("done", session_id=res["session_id"])["ended"])
+
+    def test_audio_reserve_interrupt_during_send_and_after_final_packet(self):
+        for target in (12, 20):
+            def stop_next_sleep(kind, eng, sid, trace):
+                if kind != "pcm" or sum(k == "pcm" for k, _ in trace) != target:
+                    return
+                sleep = eng._sleep
+
+                def interrupt(dt):
+                    eng._sleep = sleep
+                    eng.interrupt(session_id=sid, turn_id="t", reason="ptt")
+                eng._sleep = interrupt
+            eng, _, res, last, trace = self._timed_action(
+                {"audioReserve": True}, size=96000, hook=stop_next_sleep)
+            self.assertEqual(last["status"], "interrupted")
+            self.assertEqual(last["pacing"]["packets"], target)
+            self.assertEqual(sum(k == 7 for k, _ in trace), 1)
+            self.assertEqual(eng.snapshot(private=True)["turns"], 0)
+            self.assertTrue(eng.stop("done", session_id=res["session_id"])["ended"])
+
+    def test_audio_reserve_does_not_advance_split_replies(self):
+        reply = dict(say="阿左，三袋橘子正好够你从杭州一路吃到北京了。" * 5,
+                     action_decision="none", action="none", emotion="neutral", song=False)
+        eng, _, res, last, _ = self._timed_action(
+            {"audioReserve": True}, size=96000, reply=reply)
+        self.assertGreater(res["segments"], 1)
+        self.assertEqual(last["pacing"]["reserve_target_ms"], 0)
+        self.assertEqual(last["pacing"]["segments"][1]["first_packet_s"], 2)
+        self.assertTrue(eng.stop("done", session_id=res["session_id"])["ended"])
+
     def test_pcm_pacing_compensates_send_latency(self):
         reply = dict(say="好，我挥挥手！", action_decision="execute", action="wave")
         eng, vidu, _, tts, _ = self.make(llm=FakeLLM(reply=reply), tts=FakeTTS(pcm_bytes=19200),
