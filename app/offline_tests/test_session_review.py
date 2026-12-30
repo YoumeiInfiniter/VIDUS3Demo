@@ -32,6 +32,21 @@ class ArchiveTests(unittest.TestCase):
                         original_audio_s=4.6, action_report=dict(status="sent",offset_ms=-31)),
                    dict(event="turn", kind="normal", say="好险！", timings={"total_to_play_s": 3})])
 
+    def test_interrupted_whole_reserve_keeps_write_lead_without_claiming_a_final_packet(self):
+        self.write("memory", dict(show_id="show", events=[
+            dict(id=1, kind="normal", status="interrupted", inputs=[dict(speaker="小安", text="赶上车了")])]))
+        self.logs([dict(event="turn_context", turn=1),
+                   dict(event="turn", kind="normal", say="还好赶上了回家的车"),
+                   dict(event="playback_end", playback_status="interrupted", history_written=False,
+                        pacing=dict(reserve_mode="whole", reserve_target_ms=460,
+                                    write_lead_ms=455, last_lead_ms=None))])
+        turn, = self.read()["turns"]
+        self.assertEqual(turn["status"], "interrupted")
+        self.assertFalse(turn["written"])
+        self.assertEqual(turn["playback"]["reserveMode"], "whole")
+        self.assertEqual(turn["playback"]["writeLead"], 455)
+        self.assertIsNone(turn["playback"]["lead"])
+
     def write(self, name, data):
         (self.folder / (name+".json")).write_text(json.dumps(data), encoding="utf-8")
 

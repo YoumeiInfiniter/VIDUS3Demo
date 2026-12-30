@@ -92,7 +92,7 @@ ACK_TIMEOUT_SECONDS = _env_float("VIDU_ACK_TIMEOUT_SECONDS", 15.0)
 REPLY_ACTION_DELAY_S = 0.180
 PCM_ADVANCE_STEPS = 15
 PCM_ADVANCE_STEP_MS = 20
-PCM_TAIL_STEPS = 8
+PCM_EXTRA_STEPS = 8
 PCM_TAIL_STEADY_PACKETS = 8
 PCM_CHUNK_BYTES = int(os.environ.get("VIDU_PCM_CHUNK_BYTES", "4800") or 4800)
 PCM_CHUNK_INTERVAL_SECONDS = float(os.environ.get("VIDU_PCM_CHUNK_INTERVAL", "0.1") or 0.1)
@@ -228,7 +228,7 @@ def _sanitize_show_config(config) -> dict:
     if not isinstance(config, dict):
         return {}
     keys = (
-        "memoryMode", "naturalChat", "audioReserve", "tailReserve", "viewerTcp",
+        "memoryMode", "naturalChat", "audioReserve", "tailReserve", "wholeReserve", "viewerTcp",
         "version", "roleLocked", "personality", "style", "redLines", "paidRules",
         "themeTitle", "mainline", "queue", "opening", "transition", "farewell",
         "coordinateMotions", "idlePolicy", "idleMicroInterval", "idleAutoTopic", "idleDelay", "idleTopics", "gestureProfile", "speakingMotion", "actionTiming", "actionReturn", "twoPartActions", "toneMode", "songAvailable",
@@ -3730,7 +3730,14 @@ class LiveEngine:
         # Keep the opening/action deadlines and all inter-segment boundaries intact.
         reserve = (ctx.config.get("audioReserve") is True and not rest_segments
                    and first_duration >= 2 and chunk_bytes == 4800 and interval == 0.1)
-        tail_steps = PCM_TAIL_STEPS if reserve and first_duration >= 4 and ctx.config.get("tailReserve") is True else 0
+        reserve_mode = "base" if reserve else "off"
+        if reserve and first_duration >= 4:
+            if ctx.config.get("wholeReserve") is True:
+                reserve_mode = "whole"
+            elif ctx.config.get("tailReserve") is True:
+                reserve_mode = "tail"
+        extra_steps = PCM_EXTRA_STEPS if reserve_mode in ("whole", "tail") else 0
+        early_steps = PCM_ADVANCE_STEPS + (extra_steps if reserve_mode == "whole" else 0)
         last_index = (len(first_pcm) - 1) // chunk_bytes
         last_due = None
         seg_q: queue.Queue = queue.Queue()
@@ -3738,7 +3745,8 @@ class LiveEngine:
         pacing = {
             "segments": [], "packets": 0, "first_packet_s": None, "last_packet_s": None,
             "max_gap_s": 0.0, "tail_sleep_s": 0.0, "max_write_s": 0.0,
-            "reserve_target_ms": (PCM_ADVANCE_STEPS + tail_steps) * PCM_ADVANCE_STEP_MS if reserve else 0,
+            "reserve_mode": reserve_mode, "write_lead_ms": None,
+            "reserve_target_ms": (PCM_ADVANCE_STEPS + extra_steps) * PCM_ADVANCE_STEP_MS if reserve else 0,
             "last_lead_ms": None,
         }
         last_packet_clock = {"t": None}
@@ -3806,16 +3814,16 @@ class LiveEngine:
                 if reserve:
                     if offset == 0:
                         last_due = chunk_start + last_index * interval
-                    # Send packets 5..19 at 80 ms intervals, then resume 100 ms.
-                    # Only adjust deadlines, never resample or duplicate the PCM.
-                    # In the optional tail trial, build extra headroom 16..9
-                    # intervals before the final packet. Keep the last 8 steady.
+                    # Keep packets 1..4 unchanged. Spend the same extra eight
+                    # steps either immediately after the base ramp or near the end.
                     index = offset // chunk_bytes
-                    if (3 <= index < 3 + PCM_ADVANCE_STEPS
-                            or 0 < last_index - index - PCM_TAIL_STEADY_PACKETS <= tail_steps):
+                    if (3 <= index < 3 + early_steps or
+                            (reserve_mode == "tail" and 0 < last_index - index - PCM_TAIL_STEADY_PACKETS <= extra_steps)):
                         next_due -= PCM_ADVANCE_STEP_MS / 1000
+                    scheduled = last_due - (last_index - index) * interval
+                    pacing["write_lead_ms"] = round((scheduled - written) * 1000)
                     if offset + chunk_bytes >= len(pcm):
-                        pacing["last_lead_ms"] = round((last_due - written) * 1000)
+                        pacing["last_lead_ms"] = pacing["write_lead_ms"]
                 sent += len(chunk)
                 with self._lock:
                     if session.playback is playback:

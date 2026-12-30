@@ -344,6 +344,11 @@ function renderTurn(t){
   const method=({instruction:'指令',tag:'标签',off:'原声'})[p.method];
   const tone=({neutral:'自然',curious:'好奇',playful:'调侃',empathetic:'共情',surprised:'惊讶',serious:'认真'})[p.tone];
   e.append(node('h4','音画连续性'));
+  if(p.reserveMode){
+    const mode=({off:'原节拍',base:'基础预送',tail:'加强句尾',whole:'整句保护'})[p.reserveMode];
+    e.append(grid([['实际预送策略',mode||'—'],['最后成功写入包提前量',fmt(p.writeLead,' ms')]]));
+    e.append(node('small','提前量按本地写入时刻计算。打断后还能听到多久，需结合观众端录音判断。'));
+  }
   e.append(grid([['首段语气',!method?'—':p.method==='off'?method:[method,tone].filter(Boolean).join(' · ')],
     ['合成段数',fmt(p.segments)],['续句最长等候',p.segments===1?'无需拼接':ms(p.wait)],
     ['最大发包间隔',ms(p.packetGap)],['最长画面间隔',fmt(p.frameGap,' ms')],['画面间隔 ≥ 500 ms',fmt(p.gaps,' 次')]]));

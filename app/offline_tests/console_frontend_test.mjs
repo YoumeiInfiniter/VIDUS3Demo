@@ -660,16 +660,33 @@ test('D keeps a linked place and its source together, rejecting a separate story
   for (const kind of ['opening','idle_topic','closing']) eq(p.call('roomSnapshot',{...f,kind}),undefined);
 });
 
+test('reserve selector restores legacy choices and saves mutually exclusive modes', () => {
+  for(const [config, expected] of [[{},'base'],[{tailReserve:true},'tail'],[{audioReserve:false},'base']]){
+    const p=makePage({config});
+    eq(p.getEl('cfgReserveMode').value,expected);
+    eq(p.getEl('cfgReserveMode').disabled,config.audioReserve===false);
+  }
+  const p=makePage({config:{tailReserve:true}});
+  p.getEl('cfgReserveMode').value='whole';
+  p.click('btnSaveConfig');
+  const config=JSON.parse(p.sandbox.localStorage.getItem('vidus3_public_config_v2'));
+  eq(config.wholeReserve,true);
+  eq(config.tailReserve,false);
+  eq(makePage({config}).getEl('cfgReserveMode').value,'whole');
+});
+
 test('audio reserve can be disabled and stable playback panels do not redraw', () => {
   const p=makePage({}), s=p.state();
   eq(p.call('readConfigFromUI').audioReserve,true);
   eq(p.call('readConfigFromUI').tailReserve,false);
   eq(p.call('readConfigFromUI').viewerTcp,true);
-  p.setChecked('cfgTailReserve',true);
+  p.getEl('cfgReserveMode').value='tail';
   eq(p.call('readConfigFromUI').tailReserve,true);
+  p.getEl('cfgReserveMode').value='whole';
   p.setChecked('cfgAudioReserve',false);
   p.getEl('cfgAudioReserve').onchange();
-  eq(p.getEl('cfgTailReserve').disabled,true);
+  eq(p.getEl('cfgReserveMode').disabled,true);
+  eq(p.call('readConfigFromUI').wholeReserve,false);
   eq(p.call('readConfigFromUI').tailReserve,false);
   p.click('btnSaveConfig');
   eq(p.call('deliveryConfig',s.config).audioReserve,false);

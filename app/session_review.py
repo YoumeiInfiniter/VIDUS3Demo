@@ -299,6 +299,8 @@ def _turn(n, mem, rows, search, notes, invalid, inferred):
                 audio=_num(end.get("original_audio_s", t.get("audio_duration_s"))),
                 sentMs=_num(end.get("sent_ms")), elapsed=_num(end.get("elapsed_s")),
                 playback=dict(reserve=_num(pacing.get("reserve_target_ms")), write=_num(pacing.get("max_write_s")),
+                              reserveMode=_text(pacing.get("reserve_mode"), 12),
+                              writeLead=_offset(pacing.get("write_lead_ms")),
                               lead=_offset(pacing.get("last_lead_ms")),
                               presentation=_num(frames.get("presentation_ms")), callbackLag=_num(frames.get("callback_lag_ms")),
                               receiveGap=_num(frames.get("receive_gap_ms")),

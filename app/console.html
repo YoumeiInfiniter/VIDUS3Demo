@@ -658,9 +658,13 @@
             <div class="hint" id="toneModeHint" aria-live="polite"></div>
           </div>
           <label class="lockbar"><input type="checkbox" id="cfgAudioReserve"> 语音提前送包（默认开启，下一轮生效）</label>
-          <div class="hint">单段语音达到 2 秒时，逐步提前最多 300 毫秒送出音频，缓解短时发送抖动。语速不变，打断后可能有更多余音。</div>
-          <label class="lockbar"><input type="checkbox" id="cfgTailReserve"> 加强句尾预送（实验，默认关闭）</label>
-          <div class="hint">需开启语音提前送包。单段达到 4 秒时，仅在末段额外预送 160 毫秒。可能增加打断余音，实际听感待验证。</div>
+          <label class="f" for="cfgReserveMode">语音预送策略</label>
+          <select id="cfgReserveMode">
+            <option value="base">基础预送 · 300 毫秒（默认）</option>
+            <option value="tail">加强句尾 · 末段增至 460 毫秒</option>
+            <option value="whole">整句保护 · 前半句开始加强至 460 毫秒</option>
+          </select>
+          <div class="hint">完整单段达到 2 秒时启用基础预送，达到 4 秒才可加强。整句保护在前 4 包后逐步建立余量，语速不变，打断时可能多听到几字。分段合成保持原节拍。</div>
           <label class="f" for="voiceActionTiming">回应动作时机（与动作库共用）</label>
           <select id="voiceActionTiming"></select>
           <div class="hint">所有语气均可搭配「跟随语音首包」。每段首包发送成功就发已选动作，实际画面可能有延迟。请在页底点「保存配置」。</div>
@@ -854,7 +858,7 @@ const DEFAULT_CONFIG = {
   idleAutoTopic: true,
   idleDelay: 20,
   idlePolicy: 'staged', idleMicroInterval: 4, coordinateMotions: false,
-  audioReserve: true, tailReserve: false, viewerTcp: true,
+  audioReserve: true, tailReserve: false, wholeReserve: false, viewerTcp: true,
   idleTopics: "最近有什么想推荐给大家的东西？\n今天有没有遇到一件有意思的小事？",
   endTime: 0,
   wrapWarn: 0,
@@ -1084,8 +1088,8 @@ function fillEditors() {
   if (el('cfgIdleAuto')) el('cfgIdleAuto').checked = state.config.idleAutoTopic !== false;
   if (el('cfgIdleDelay')) el('cfgIdleDelay').value = state.config.idleDelay ?? 20;
   el('cfgAudioReserve').checked = state.config.audioReserve !== false;
-  el('cfgTailReserve').checked = state.config.tailReserve === true;
-  el('cfgTailReserve').disabled = !el('cfgAudioReserve').checked;
+  el('cfgReserveMode').value = state.config.wholeReserve === true ? 'whole' : state.config.tailReserve === true ? 'tail' : 'base';
+  el('cfgReserveMode').disabled = !el('cfgAudioReserve').checked;
   el('cfgViewerTcp').checked = state.config.viewerTcp === true;
   el('cfgCoordinateMotions').checked = state.config.coordinateMotions === true;
   el('cfgIdlePolicy').value = state.config.idlePolicy === 'fixed' ? 'fixed' : 'staged';
@@ -1126,7 +1130,8 @@ function readConfigFromUI() {
   c.idleAutoTopic = el('cfgIdleAuto') ? !!el('cfgIdleAuto').checked : true;
   c.idleDelay = Math.max(5, Math.min(300, Number(el('cfgIdleDelay') && el('cfgIdleDelay').value) || 20));
   c.audioReserve = el('cfgAudioReserve').checked;
-  c.tailReserve = c.audioReserve && el('cfgTailReserve').checked;
+  c.tailReserve = c.audioReserve && el('cfgReserveMode').value === 'tail';
+  c.wholeReserve = c.audioReserve && el('cfgReserveMode').value === 'whole';
   c.viewerTcp = el('cfgViewerTcp').checked;
   c.coordinateMotions = el('cfgCoordinateMotions').checked;
   c.idlePolicy = el('cfgIdlePolicy').value === 'fixed' ? 'fixed' : 'staged';
@@ -4396,8 +4401,7 @@ function wire() {
     });
   });
   el('cfgAudioReserve').onchange = () => {
-    el('cfgTailReserve').disabled = !el('cfgAudioReserve').checked;
-    if (!el('cfgAudioReserve').checked) el('cfgTailReserve').checked = false;
+    el('cfgReserveMode').disabled = !el('cfgAudioReserve').checked;
   };
   el('btnSaveConfig').onclick = () => saveConfig(true);
   el('btnResetConfig').onclick = () => {
