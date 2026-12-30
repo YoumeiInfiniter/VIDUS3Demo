@@ -310,6 +310,7 @@
   <a class="nav-link" href="/settings.html" target="_blank" rel="noopener noreferrer" aria-label="服务配置" title="服务配置"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 3a7 7 0 0 0-6.4 9.8L3 17.4V21h4v-3h3v-2l1-1A7 7 0 1 0 14 3M16 8h.01"/></svg>服务配置</a>
   <button id="btnOpenAdmin"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7h5m4 0h9M3 17h10m4 0h4M8 7a2 2 0 1 0 4 0 2 2 0 1 0-4 0M13 17a2 2 0 1 0 4 0 2 2 0 1 0-4 0"/></svg>后台管理</button>
 </header>
+<!-- bili-panel -->
 <section class="director" id="director" aria-label="节目导播">
   <div class="director-copy">
     <div class="director-meta"><b>当前节目</b><span id="directorTurn"></span></div>
@@ -911,7 +912,7 @@ const TOPIC_PRESETS = {
 const storageKeys = { showQueue: 'vidus3_show_queue_v1', scenario: 'vidus3_public_scenario_v2', config: 'vidus3_public_config_v2', pendingTheme: 'vidus3_public_pending_theme_v2' };
 const FILE_PREVIEW = location.protocol === 'file:';
 const CONSOLE_TOKEN = (document.querySelector('meta[name="console-token"]') || {}).content || '';
-const FRONTEND_VERSION = 'v0.5';
+const FRONTEND_VERSION = 'v0.5-bili.1';
 const HEARTBEAT_INTERVAL_MS = 5000;
 const HEARTBEAT_FAIL_LIMIT = 3;
 const PAUSE_TIMEOUT_MS = 20000;
@@ -2156,9 +2157,9 @@ function injectDanmaku(item, source) {
   if (busy) {
     ev.arrivedDuringSpeech = true;
     ev.status = 'pending';
-    addLog(`[${source === 'auto' ? '自动' : '手动'}] 弹幕 ${ev.speaker}「${ev.text}」在回复/录音/连接期间到达，已进入候选队列等待下一轮（不丢弃）。`);
+    addLog(`[${source === 'auto' ? '自动' : source === 'bili' ? 'B站' : source === 'bili-demo' ? 'B站样本' : '手动'}] 弹幕 ${ev.speaker}「${ev.text}」在回复/录音/连接期间到达，已进入候选队列等待下一轮（不丢弃）。`);
   } else {
-    addLog(`[${source === 'auto' ? '自动' : '手动'}] 弹幕到达：${ev.speaker}${kind === 'paid' ? '（付费·内部权重 ' + ev.amount + '）' : ''}：${ev.text}`);
+    addLog(`[${source === 'auto' ? '自动' : source === 'bili' ? 'B站' : source === 'bili-demo' ? 'B站样本' : '手动'}] 弹幕到达：${ev.speaker}${kind === 'paid' ? '（付费·内部权重 ' + ev.amount + '）' : ''}：${ev.text}`);
   }
   state.events.push(ev);
   state.lastDanmakuClock = state.clock;
@@ -4047,7 +4048,7 @@ function renderEventList() {
     return `<div class="event-row ${status} ${voice ? 'voice' : paid ? 'paid' : ''}" data-id="${e.id}">
       <div class="ev-time">${e.t.toFixed(1)}s</div>
       <div class="ev-speaker">${esc(e.speaker)}</div>
-      <div class="ev-text">${esc(e.text)} ${voice ? '<span class="pill voice-pill">语音·最高优先</span>' : paid ? `<span class="pill paid">付费${e.amount ? '·内部权重 ' + e.amount : ''}</span>` : ''}${e.source === 'manual' ? ' <span class="pill st-scheduled">手动</span>' : e.source === 'auto' ? ' <span class="pill st-scheduled">自动</span>' : ''}</div>
+      <div class="ev-text">${esc(e.text)} ${voice ? '<span class="pill voice-pill">语音·最高优先</span>' : paid ? `<span class="pill paid">付费${e.amount ? '·内部权重 ' + e.amount : ''}</span>` : ''}${e.source === 'bili' || e.source === 'bili-demo' ? '<span class="pill st-scheduled">B站' + (e.source === 'bili' ? '' : '样本') + '</span>' : e.source === 'manual' ? ' <span class="pill st-scheduled">手动</span>' : e.source === 'auto' ? ' <span class="pill st-scheduled">自动</span>' : ''}</div>
       <div class="ev-status"><span class="pill st-${status}">${stLabel[status] || status}</span></div>
     </div>`;
   };
@@ -4890,5 +4891,6 @@ const SHOW_LIBRARY = {
 };
 init();
 </script>
+<!-- bili-script -->
 </body>
 </html>

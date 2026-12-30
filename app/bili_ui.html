@@ -1,0 +1,159 @@
+<style>
+#biliBar{flex:none;position:relative;z-index:10;display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:8px 16px;background:#eef8ff;border-top:1px solid #d2e7fa;color:#153652;font-size:13px}
+#biliBar strong{font-size:14px}#biliBar button{font-size:13px;padding:6px 11px}
+#biliBar .meter{margin-right:auto;color:#46627e;font-variant-numeric:tabular-nums}
+#biliPanel{position:absolute;right:12px;top:100%;width:min(460px,calc(100vw - 24px));max-height:65vh;overflow:auto;padding:16px;border:1px solid #c6d8ea;border-radius:12px;background:white;box-shadow:0 16px 48px #0d324027}
+#biliPanel p{margin:6px 0 10px;line-height:1.62}
+#biliPanel .entry{display:flex;align-items:center;gap:10px;padding:10px 0;border-top:1px solid #ebeff2;overflow-wrap:anywhere}
+#biliPanel .entry span{flex:1}
+#biliMsg:not(:empty){color:#9e4310;flex-basis:100%;overflow-wrap:anywhere}
+</style>
+<section id="biliBar" aria-label="B站导播">
+  <strong>B站导播</strong><span id="biliState">未连接</span>
+  <span id="biliMeter" class="meter"></span>
+  <button class="primary" id="biliDemo">一键预演</button>
+  <button id="biliInbox" aria-expanded="false" aria-controls="biliPanel">候选与接入</button>
+  <button id="biliStage">打开 OBS 画面</button>
+  <button id="biliStop" disabled>断开输入</button>
+  <div id="biliMsg" role="status"></div>
+  <div id="biliPanel" hidden>
+    <strong>直播开放平台</strong>
+    <p id="biliConfig"></p>
+    <button id="biliManual">手动选读预演</button>
+    <button id="biliConnect">连接真实房间</button>
+    <p>仅接收，不推流。真实弹幕和醒目留言需人工选读，30 秒后淘汰。送入真实会话后可能进入模型与本地场次记录。礼物、点赞和进房只计事件数。</p>
+    <div id="biliList"></div>
+  </div>
+</section>
+<!-- logic -->
+<script>
+(()=>{
+ const client=uuid(), msg=t=>el('biliMsg').textContent=t;
+ let mode='',epoch=0,polling=false,stage=null,lastList='',manual=false,closing=false;
+ el('btnViduConnect').addEventListener('click',event=>{
+   if(mode==='demo'){
+     event.stopImmediatePropagation();
+     msg('请先停止预演，再连接数字人。');
+   }
+ },true);
+ const call=async(action,key)=>{
+   const r=await apiFetch('/api/bili',{method:'POST',headers:{'Content-Type':'application/json'},
+     body:JSON.stringify({action,key,client}),keepalive:action==='stop'});
+   const data=await r.json();
+   if(!data.ok) throw Error(data.error||'请刷新控制台');
+   return data;
+ };
+ const available=()=>state.mode==='running'&&!state.gracefulEnd&&!state.endingCompleted&&!state.viduConnecting&&!state.viduStopping;
+ async function pick(key,expected){
+   if(!available())return msg('请先开始节目，暂停或收尾期间不送入弹幕。');
+   if(expected==='demo'&&hasRealSession())return;
+   const version=epoch,session=state.viduSessionId,events=state.events;
+   const r=await call('pick',key);
+   if(version!==epoch||r.mode!==expected||session!==state.viduSessionId||events!==state.events||!available())return;
+   if(expected==='demo'&&hasRealSession())return;
+   injectDanmaku(r.item,expected==='demo'?'bili-demo':'bili');
+ }
+ function show(data){
+   const c=data.counts;
+   mode=data.mode;
+   closing=data.closing;
+   el('biliState').textContent=data.status+(data.room?' · '+data.room:'');
+   el('biliManual').disabled=el('biliDemo').disabled=!!mode||closing;
+   el('biliStop').disabled=!mode;
+   el('biliConnect').disabled=!!mode||closing||!!data.missing.length;
+   el('biliConfig').textContent=data.missing.length?'缺少服务端配置 '+data.missing.join('、')+'。预演无需密钥。':'服务端配置已填写，等待平台校验。';
+   el('biliMeter').textContent=mode?'弹幕 '+(c.dm||0)+'　醒目 '+(c.sc||0)+'　礼物 '+(c.gift||0)+'　点赞 '+(c.like||0)+'　进房 '+(c.enter||0)+(c.overflow?'　溢出 '+c.overflow:''):'本机预演不推流';
+   el('biliInbox').textContent='候选与接入'+(mode==='connect'||(manual&&mode==='demo')?' · '+data.items.length:'');
+   const key=JSON.stringify([mode,data.items]);
+   if(key===lastList)return;
+   lastList=key;
+   const list=el('biliList');list.replaceChildren();
+   if(mode==='demo'&&!manual){list.textContent='虚构样本自动进入预演队列，真实房间需人工选读。';return}
+   if(mode&&!data.items.length)list.textContent=data.finished?'本组样本已结束。':'正在等候新消息…';
+   for(const row of data.items.slice().reverse()){
+     const div=document.createElement('div'),text=document.createElement('span'),btn=document.createElement('button');
+     div.className='entry';
+     text.textContent=(row.kind==='paid'?'醒目留言 · ':'')+row.speaker+'　'+row.text;
+     btn.textContent='送入节目';
+     btn.onclick=async()=>{
+       if(!available())return msg('请先开始节目。');
+       if(state.realMode&&!confirm('将这条候选送入真实节目，可能触发模型、语音调用和本地归档。'))return;
+       btn.disabled=true;
+       try{await pick(row.key,data.mode)}catch(e){msg(e.message)}finally{btn.disabled=false}
+     };
+     div.append(text,btn);list.append(div);
+   }
+ }
+ async function update(action='poll'){
+   if(action==='poll'&&polling)return;
+   const version=action==='poll'?epoch:++epoch;
+   polling=true;
+   try{
+     const data=await call(action);
+     if(version!==epoch)return;
+     if(action!=='poll')msg('');
+     show(data);
+     if(mode==='demo'&&!manual&&state.mode==='running'&&!hasRealSession()){
+       for(const row of data.items)await pick(row.key,'demo');
+       if(data.finished){
+         msg('样本已发完，可查看回复记录。结束节目后可再预演。');
+       }
+     }
+   }catch(e){msg(e.message)}
+   finally{if(version===epoch)polling=false}
+ }
+ el('biliInbox').onclick=()=>{
+   const p=el('biliPanel');p.hidden=!p.hidden;
+   el('biliInbox').setAttribute('aria-expanded',String(!p.hidden));
+   if(!p.hidden)update();
+ };
+ el('biliDemo').onclick=()=>demo(false);
+ el('biliManual').onclick=()=>demo(true);
+ async function demo(select){
+   if(hasRealSession()||state.verifyRequired||state.mode==='running'||state.mode==='paused')
+     return msg('请先停止当前节目并确认真实会话已结束。');
+   manual=select;
+   await setSendMode('queue');
+   if(hasRealSession())return;
+   startSimulation();
+   if(available())await update('demo');
+ };
+ el('biliConnect').onclick=()=>{
+   if(state.mode==='ended'||state.gracefulEnd||state.endingCompleted)return msg('请重置节目后再连接房间。');
+   if(confirm('使用服务端身份码启动 B 站互动项目，接收真实房间消息。不会开播或推流。'))update('connect');
+ };
+ el('biliStop').onclick=async()=>{
+   await update('stop');
+   if(!mode)msg('已停止接收。已送入的候选仍在节目队列中，数字人和 OBS 请分别停止。');
+ };
+ function syncStage(){
+   if(!stage||stage.closed)return;
+   try{if(stage.location.href!=='about:blank'){stage=null;return}}catch{stage=null;return}
+   const video=stage.document.querySelector('video'),src=el('remoteVideo');
+   if(!video)return;
+   const stream=state.viduJoined&&src.srcObject&&src.srcObject.getVideoTracks().some(t=>t.readyState==='live')?src.srcObject:null;
+   if(video.srcObject!==stream){video.srcObject=stream;if(stream)video.play().catch(()=>{})}
+   stage.document.querySelector('main').hidden=!!stream;
+   stage.document.querySelector('p').textContent=hasRealSession()?'等待数字人画面':
+     mode==='demo'&&state.mode==='running'?'预演中 · 已调度 '+state.replies.length+' 轮':'等待节目开始';
+   stage.document.querySelector('small').textContent=stream?'AI 数字人':'本地预演 · 未输出实时画面';
+ }
+ el('biliStage').onclick=()=>{
+   if(stage&&!stage.closed){stage.focus();return}
+   stage=window.open('','_blank','popup,width=720,height=960');
+   if(!stage)return msg('请允许本机控制台打开弹窗。');
+   const doc=stage.document;doc.title='VIDUS3 · OBS 节目画面';
+   doc.body.innerHTML='<style>body{margin:0;background:#101c2b;color:white;font:4vw system-ui}video,main{position:absolute;inset:0;width:100%;height:100%;object-fit:contain}main:not([hidden]){display:grid;place-content:center;text-align:center}p{padding:8vw;overflow-wrap:anywhere}small{position:absolute;top:3vw;left:3vw;background:#101c2baa;padding:1vw 2vw;border-radius:1vw;font-size:2.8vw}</style><video autoplay muted playsinline></video><main><p></p></main><small></small>';
+   syncStage();
+ };
+ setInterval(()=>{
+   syncStage();
+   if(closing){update();return}
+   if(!mode)return;
+   if((mode==='demo'&&hasRealSession())||state.gracefulEnd||state.endingCompleted||state.mode==='ended')update('stop');
+   else update();
+ },600);
+ window.addEventListener('pagehide',()=>{if(stage&&!stage.closed)stage.close();if(mode)call('stop').catch(()=>{})});
+ update();
+})();
+</script>

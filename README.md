@@ -1,4 +1,19 @@
-# VIDUS3Demo · 基于 Vidu S3 的数字人直播模拟系统
+# VIDUS3Demo · B 站导播实验版
+
+**v0.5-bili.1**　共用模拟版的节目、选弹幕、记忆和音画调度。平台接入已完成离线预演，尚未与真实房间或 OBS 联调。请使用第 5 节的专用入口 `python app/bili_console.py`，本地状态位于 `~/.vidus3demo-bilibili`。
+
+### 无需凭证的预演
+
+打开[高铁主题](http://127.0.0.1:8780/?topic=train&autoopening=0)，点「一键预演」。12 秒内投放 8 条虚构事件，4 条文字弹幕、1 条醒目留言自动送入节目，其余 3 条只计数。预演回复由本地逻辑产生。换一轮可先结束节目，打开「候选与接入 → 手动选读预演」，只送入想接的话。
+
+### 真实房间的两条通路
+
+- **输入**　使用获准的[直播开放平台项目](https://open-live.bilibili.com/)。仅在启动后端的环境配置 `BILI_APP_ID`、`BILI_ACCESS_KEY_ID`、`BILI_ACCESS_KEY_SECRET`、`BILI_ANCHOR_CODE`。勿将凭证写入源码、截图或日志。由操作者点「连接真实房间」，后端启动互动项目、认证长连、维护心跳，断开时请求结束。长连建立后如中断，需复核后手动重连。
+- **选读**　文字弹幕与醒目留言最多暂存 40 条，最长保留 30 秒，去重并处理候选中的醒目留言撤回。仅人工选读后进入节目队列，最终是否回应由原调度决定。进入节目后可能发送给模型并在本机留存，断开来源不会撤销已送入的内容。进房、点赞、礼物仅累计事件次数，无法推算实时在线人数。
+- **输出**　「打开 OBS 画面」通过静音弹窗共享当前数字人视频，未连接时仅显示提示。OBS 捕获此窗口和原浏览器应用的声音，避免重复采音。推流地址和推流码仅在 OBS 使用。请先在本机录制确认画面、声音和隐私，再根据账号权限、平台内容规则与 AI 标识要求决定是否开播。
+- **停止**　「断开输入」仅停互动项目。单独收尾并核对数字人会话状态，停止 OBS 推流并核实平台下播。值守期间保持导播页活跃，后台长时间收不到页面轮询会停止互动。
+
+## 模拟系统基础
 
 这是一个基于 Vidu S3 的数字人直播模拟系统。系统模拟了一个直播现场：浏览器端提供弹幕、预设队列和麦克风语音输入，本地服务用 DeepSeek 生成回复、用 Qwen / 豆包 TTS 合成语音，并驱动 Vidu S3-Avatar 输出实时画面与动作，形成一个可交互的模拟直播数字人场景。
 
@@ -267,10 +282,12 @@ sequenceDiagram
 python3.12 -m venv .venv
 source .venv/bin/activate
 python -m pip install -r requirements.txt
-python app/console_server.py --port 8778
+python app/bili_console.py
 ```
 
-1. 打开 [http://127.0.0.1:8778/console.html](http://127.0.0.1:8778/console.html)，进入「后台管理 → 服务配置」。
+仅预演可跳过以下真实数字人步骤。
+
+1. 打开 [http://127.0.0.1:8780/console.html](http://127.0.0.1:8780/console.html)，进入「后台管理 → 服务配置」。
 2. 保存 **Vidu API Key**、**DeepSeek API Key**、**阿里云百炼 DashScope API Key**（Qwen TTS 和可选 ASR）；如使用豆包合成，再保存火山引擎语音 API Key，并在「音色」页选择已开通的音色。
 3. 在「人物形象」上传有权使用的 PNG/JPG/WebP 图片（最大 10 MB），选好音色和主题，点「连接数字人（真实会话）」；画面出现后点「开始直播」或「开始模拟」，需要时点「开启声音」。
 4. 在发射台直接发弹幕，或在预设弹幕列表导入队列/时间线；要用麦克风插话，启用 ASR。结束时在「收尾下播」确认，紧急时点「立即停止」，并核对原会话显示 `ended`。
@@ -279,7 +296,7 @@ python app/console_server.py --port 8778
 
 - 页面约每 5 秒向本地服务发送心跳，与弹幕和动作无关。本地服务超过 60 秒没收到有效心跳，会尝试挂断。
 - 真实会话暂停满 20 秒也会请求挂断，暂停期间仍可能计费。等待首帧超时和 RTC 退房另有保护。
-- 如需给单场加上限，可用 `VIDU_MAX_SESSION_SECONDS=300 python app/console_server.py --port 8778` 启动。后端默认提前 2 秒请求挂断。未设置或设为 0 时不限制总时长。
+- 如需给单场加上限，可用 `VIDU_MAX_SESSION_SECONDS=300 python app/bili_console.py` 启动。后端默认提前 2 秒请求挂断。未设置或设为 0 时不限制总时长。
 - 本地服务启动时会忽略 `HTTP_PROXY / HTTPS_PROXY / ALL_PROXY` 并设置 `NO_PROXY=*`，避免 DeepSeek、Qwen、Vidu 长连接经过本机代理；需要经由代理访问供应商时可自行调整启动环境。
 - Vidu WebSocket 断开时，除 `ws_recv_error / ws_failure` 外会记录最后收发时间、发送/接收计数、代理状态与 close 信息到 `live_mvp.jsonl`、`events.jsonl` 和场次目录的 `ws_diag.json`；尚未实现自动重连。
 - 密钥保存在本机，页面显示「已保存」只代表配置写入成功。离线预演不调用付费服务。
@@ -289,7 +306,7 @@ python app/console_server.py --port 8778
 ```bash
 source .venv/bin/activate
 bash app/offline_tests/run_offline.sh
-# 当前通过：179 项 Python 测试 + 67 组 Node 前端测试
+# 当前通过：191 项 Python 测试 + 67 组 Node 前端测试
 ```
 
 如果使用自定义虚拟环境，可指定 `VIDU_OFFLINE_PYTHON=/path/to/.venv/bin/python`。

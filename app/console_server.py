@@ -24,6 +24,7 @@ from live_pipeline import ENGINE, HARNESS_VERSION, LiveError, exclude_proxy_env
 from voice_manager import VOICE_MANAGER, VoiceError, MAX_AUDIO_BYTES
 from gesture_library import public_library
 import session_review
+from bili_live import Bridge
 
 HERE = Path(__file__).resolve().parent
 TOPIC_SCENARIO_FILES = {
@@ -255,6 +256,9 @@ class Handler(SimpleHTTPRequestHandler):
                 if '<meta name="console-token"' not in html:
                     html = html.replace("</head>", meta + "\n</head>", 1)
                 html = html.replace("<!-- rtc-sdk -->", '<script defer src="https://g.alicdn.com/apsara-media-box/imp-web-rtc/7.3.4/aliyun-rtc-sdk.js"></script>')
+                if not settings_page:
+                    panel, script = (HERE / "bili_ui.html").read_text(encoding="utf-8").split("<!-- logic -->")
+                    html = html.replace("<!-- bili-panel -->", panel).replace("<!-- bili-script -->", script)
                 body = html.encode("utf-8")
             except OSError as e:
                 self._send_json({"ok": False, "error": str(e)}, 404)
@@ -279,6 +283,10 @@ class Handler(SimpleHTTPRequestHandler):
         if not self._local_request():
             return
         path = self.path.split("?", 1)[0]
+        if path == "/api/bili":
+            if self._require_token():
+                self._send_json(self.server.bili.handle(self._read_json()))
+            return
         protected = {
             "/api/settings", "/api/review/note", "/api/vidu/viewer-frames",
             "/api/voice", "/api/turn", "/api/memory/prepare", "/api/vidu/start",
@@ -653,6 +661,7 @@ def create_server(host: str = "127.0.0.1", port: int = 0, engine=None) -> Thread
     ensure_token_file()
     srv = ThreadingHTTPServer((host, int(port)), Handler)
     srv.daemon_threads = True
+    srv.bili = Bridge()
     srv.engine = engine if engine is not None else ENGINE
     return srv
 
@@ -706,6 +715,7 @@ def main(argv=None) -> int:
         except Exception:
             pass
         try:
+            srv.bili.close()
             srv.server_close()
         except Exception:
             pass
