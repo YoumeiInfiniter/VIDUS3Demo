@@ -42,6 +42,19 @@ class ArchiveTests(unittest.TestCase):
     def read(self):
         return review.detail(self.root, self.key)
 
+    def test_motion_timeline_is_scoped_and_does_not_create_phantom_turns(self):
+        self.assertEqual(self.read()["motions"], [])
+        cue = dict(event="motion_decision",number=1,elapsed_s=6.0,source="idle",family="lean",
+                   status="sent",reason="allowed",coordinated=True,private="不可见")
+        self.logs([cue,dict(cue,session_id="other",number=2),
+                   dict(cue,source="thinking",status="skipped",reason="repeat",number=3,
+                        elapsed_s=8.1,previous=1,gap=2.1,turn=1)])
+        data=self.read()
+        self.assertEqual(len(data["turns"]),1)
+        self.assertNotIn("不可见",str(data["motions"]))
+        self.assertEqual([r["number"] for r in data["motions"]],[1,3])
+        self.assertEqual(data["motions"][1]["previous"],1)
+
     def test_legacy_alignment_and_mismatch(self):
         v = self.read()
         self.assertNotIn("不可见", str(v))

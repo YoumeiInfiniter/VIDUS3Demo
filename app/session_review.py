@@ -322,9 +322,18 @@ def detail(root, key):
     notes = {m["id"]:m for m in _list(memory.get("notes")) if isinstance(m, dict) and _seq(m.get("id"))}
     invalid = set(_seqs(memory.get("invalid")))
     grouped, search, binding, generated = defaultdict(list), {}, {}, []
+    motions = []
     seen, other = set(), 0
     for r in _events(folder, warnings):
         kind = r["event"]
+        if kind == "motion_decision":
+            if _seq(r.get("number")) and _num(r.get("elapsed_s")) is not None:
+                motions.append(dict(number=r["number"], seconds=r["elapsed_s"],
+                                    source=_text(r.get("source"), 20), family=_text(r.get("family"), 24),
+                                    turn=_seq(r.get("turn")), coordinated=r.get("coordinated") is True,
+                                    status=_text(r.get("status"), 16), reason=_text(r.get("reason"), 32),
+                                    previous=_seq(r.get("previous")), gap=_num(r.get("gap"))))
+            continue
         if kind == "memory_search" and _seq(r.get("turn")):
             search[r["turn"]] = r
         turn_id = r.get("target_turn_id") if kind == "interrupt" else r.get("turn_id")
@@ -377,4 +386,5 @@ def detail(root, key):
     except (ValueError, OSError, RecursionError, TypeError):
         feedback = {}
         warnings.append("批注文件损坏，已停止覆盖，请保留原文件。")
-    return dict(meta=meta, turns=turns, feedback=feedback, warnings=warnings)
+    motions.sort(key=lambda x: (x["seconds"], x["number"]))
+    return dict(meta=meta, turns=turns, feedback=feedback, warnings=warnings, motions=motions)

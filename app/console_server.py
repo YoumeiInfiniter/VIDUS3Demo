@@ -354,7 +354,9 @@ class Handler(SimpleHTTPRequestHandler):
         if path == "/api/vidu/control/action":
             body = self._read_json()
             try:
-                self._send_json(self.engine.control_action(body.get("text") or "", session_id=body.get("session_id"), client_id=body.get("client_id")))
+                self._send_json(self.engine.control_action(
+                    body.get("text") or "", session_id=body.get("session_id"), client_id=body.get("client_id"),
+                    idle=body.get("source") == "idle", created_ms=body.get("created_ms")))
             except LiveError as e:
                 self._send_live_error(e)
             except Exception as e:  # noqa: BLE001

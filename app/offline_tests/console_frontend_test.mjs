@@ -2463,6 +2463,25 @@ test('staged idle skips a scheduled comment, and non-close-up profiles retain fi
   }
 });
 
+test('motion coordination is opt-in at connection, labels idle requests and reports skips', async () => {
+  const backend=makeRealBackend();
+  const p=makePage({fetch:async (url,...args)=>url==='/api/vidu/control/action'
+    ? {ok:true,json:async()=>({ok:true,sent:false,reason:'repeat'})} : backend.fetch(url,...args)});
+  eq(p.getEl('cfgCoordinateMotions').checked,false);
+  p.setChecked('cfgCoordinateMotions',true);
+  p.click('btnSaveConfig');
+  await enterRealMode(p);
+  eq(backend.state.showConfig.coordinateMotions,true);
+  p.click('btnStart');
+  await p.advance(1300);
+  const body=p.parseBody(p.fetchCallsFor('/api/vidu/control/action')[0]);
+  eq(body.source,'idle');
+  assert(Number.isInteger(body.created_ms));
+  assert(p.state().logs.some(m=>m.includes('近期已有同类动作')));
+  eq(p.state().idleActionShown,null);
+  eq(p.errors.length,0);
+});
+
 test('real idle sends periodic type9 micro actions to avoid frozen frame', async () => {
   const backend = makeRealBackend({});
   const p = makePage({ fetch: backend.fetch });

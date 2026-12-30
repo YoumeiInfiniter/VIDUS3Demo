@@ -1917,6 +1917,89 @@ class B2BackendTests(EngineTestBase):
         self.assertTrue(wait_until(lambda: eng.snapshot(private=True)["turns"] == 1, 2.0, 0.01))
         eng.stop("done", session_id=sid)
 
+    def test_motion_d_vs_coordinated_orange_scene(self):
+        for enabled in (False, True):
+            reply = dict(say="妈妈给你安排了车厢水果摊。", gesture="laugh_cover",
+                         emotion="happy", action_decision="execute", action="none", motion="", song=False)
+            eng, vidu, llm, tts, root = self.make(streaming_tts=True, thinking_action=True,
+                                                  llm=FakeLLM(reply=reply))
+            sid = eng.start(request_id="start", client_id="page",
+                            gesture_profile="closeup_emotional_female",
+                            show_config={"coordinateMotions": enabled})["session_id"]
+            def idle(text):
+                return eng.control_action(text, session_id=sid, client_id="page", idle=True,
+                                          created_ms=int(time.time()*1000))
+            self.assertTrue(idle("自然偏头，目光向侧面停留片刻")["sent"])
+            self.assertTrue(idle("上半身向镜头前倾，低头看向屏幕左下方")["sent"])
+            res = eng.turn(dict(kind="normal", events=[dict(speaker="阿左",text="我妈塞了三袋橘子")]),
+                           {}, session_id=sid, request_id="talk", turn_id="first")
+            self.assertTrue(res["ok"], res)
+            self.assertTrue(wait_until(lambda: eng.snapshot(private=True)["turns"] == 1))
+            self.assertTrue(eng.stop("done", session_id=sid)["ended"])
+            motions = [r for r in map(json.loads,(root/"rec/live_mvp.jsonl").read_text().splitlines())
+                       if r["event"] == "motion_decision"]
+            self.assertEqual([m["source"] for m in motions], ["idle","idle","thinking","reply"])
+            self.assertEqual([m["family"] for m in motions], ["glance","lean","lean","cover"])
+            self.assertEqual(motions[2]["reason"], "repeat" if enabled else "allowed")
+            self.assertEqual(motions[2]["previous"], 2 if enabled else None)
+            self.assertEqual(motions[-1]["status"], "sent")
+            self.assertEqual(sum(f["frame"].get("type")==9 for f in vidu.frames), 3 if enabled else 4)
+            self.assertEqual(len(llm.calls),1)
+
+    def test_idle_stale_busy_failure_manual_and_session_isolation(self):
+        eng, vidu, llm, _, _ = self.make(thinking_action=False)
+        def start(n):
+            return eng.start(request_id="start"+n, client_id="page",
+                             show_config={"coordinateMotions":True})["session_id"]
+        sid = start("1")
+        def idle(age=0):
+            return eng.control_action("上身前倾", session_id=sid, client_id="page", idle=True,
+                                      created_ms=int(time.time()*1000)-age)
+        self.assertEqual(idle(2000)["reason"],"expired")
+        eng._session.ws.send_error = OSError("offline")
+        with self.assertRaises(LiveError):
+            idle()
+        eng._session.ws.send_error = None
+        self.assertTrue(idle()["sent"])
+        self.assertEqual(idle()["reason"], "repeat")
+        self.assertTrue(eng.control_action("上身前倾",session_id=sid,client_id="page")["sent"])
+        during = []
+        llm.on_chat = lambda *_: during.append(idle()["reason"])
+        eng.turn(dict(kind="normal",events=[dict(speaker="小雨",text="打个招呼吧")]),{},
+                 session_id=sid,request_id="r1",turn_id="t1")
+        self.assertEqual(during, ["busy"])
+        self.assertTrue(eng.stop("done",session_id=sid)["ended"])
+        sid = start("2")
+        self.assertTrue(idle()["sent"])
+
+    def test_motion_concurrent_idle_only_commits_one(self):
+        eng, vidu, _, _, _ = self.make()
+        sid = eng.start(request_id="start", client_id="page",
+                        show_config={"coordinateMotions":True})["session_id"]
+        barrier = threading.Barrier(4)
+        def send(_):
+            barrier.wait(timeout=2)
+            return eng.control_action("偏头看弹幕", idle=True, session_id=sid,
+                                      client_id="page",created_ms=int(time.time()*1000))
+        with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+            rows = list(pool.map(send,range(4)))
+        self.assertEqual(sum(r["sent"] for r in rows),1)
+        self.assertEqual(sum(r.get("reason")=="repeat" for r in rows),3)
+        self.assertEqual(sum(f["frame"].get("type")==9 for f in vidu.frames),1)
+
+    def test_motion_window_uses_success_time_and_protects_user_gestures(self):
+        from motion_scheduler import MotionScheduler
+        s = MotionScheduler(True)
+        first=s.request("manual","上半身前倾")
+        s.commit(first, 20)
+        for source in ("reply","manual"):
+            self.assertFalse(s.skip_reason(s.request(source,"上半身前倾"),21,busy=True))
+        fresh=s.request("thinking","向镜头前倾")
+        self.assertEqual(s.skip_reason(fresh,22.105,busy=False),"repeat")
+        self.assertEqual(fresh.gap,2.105)
+        self.assertFalse(s.skip_reason(s.request("thinking","向镜头前倾"),24,busy=False))
+        self.assertFalse(s.skip_reason(s.request("thinking","偏头"),21,busy=False))
+
     def test_thinking_action_before_llm_keeps_avatar_moving(self):
         root = self.new_root()
         llm = FakeLLM(reply={"say": "让我想想怎么回答你。", "action": "none", "emotion": "thinking", "song": False, "motion": "", "gesture": ""})

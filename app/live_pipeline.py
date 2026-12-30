@@ -35,6 +35,7 @@ from show_prompt import (ACTION_TEXT, LAUGH_INSTRUCTIONS, TONE_INSTRUCTIONS, TWO
 from show_memory import ShowMemory, compose_messages
 from show_vectors import QwenVectors
 from session_review import context_event
+from motion_scheduler import Motion, MotionScheduler
 from qwen_tts import DEFAULT_KEY as TTS_KEY, DEFAULT_SPEECH_RATE, TONE_CUES, clean_spoken_text, steady_chat_pcm, synthesize_qwen, tone_input
 from volc_tts import synthesize_volc
 from voice_manager import VOICE_MANAGER
@@ -225,7 +226,7 @@ def _sanitize_show_config(config) -> dict:
     keys = (
         "memoryMode", "naturalChat", "version", "roleLocked", "personality", "style", "redLines", "paidRules",
         "themeTitle", "mainline", "queue", "opening", "transition", "farewell",
-        "idleAutoTopic", "idleDelay", "idleTopics", "gestureProfile", "speakingMotion", "actionTiming", "actionReturn", "twoPartActions", "toneMode", "songAvailable",
+        "coordinateMotions", "idlePolicy", "idleMicroInterval", "idleAutoTopic", "idleDelay", "idleTopics", "gestureProfile", "speakingMotion", "actionTiming", "actionReturn", "twoPartActions", "toneMode", "songAvailable",
     )
     out = {}
     for k in keys:
@@ -1537,7 +1538,8 @@ class LiveEngine:
 
     def _send_session_json(self, session: _Session, builder, *, expected_generation: int | None = None,
                            reply_ctx: _TurnContext | None = None,
-                           waiting_ctx: _TurnContext | None = None) -> tuple[bool, str, bool]:
+                           waiting_ctx: _TurnContext | None = None,
+                           motion: Motion | None = None) -> tuple[bool, str, bool]:
         """在锁内校验会话+代际后发送；失败返回 (sent, error, stale)。"""
         with self._lock:
             if self._session is not session or self._state != "active":
@@ -1570,6 +1572,11 @@ class LiveEngine:
                         return False, "playback_replaced", True
                 if ws is None or session.ws is not ws or session.closed:
                     return False, "ws_closed", False
+                if motion is not None:
+                    busy = bool(session.active_ctx or session.pending_turns or session.playback or not session.accepting)
+                    reason = session.motions.skip_reason(motion, self._clock(), busy=busy)
+                    if reason:
+                        return False, reason, True
                 seq = session.seq
                 session.seq += 1
             msg = builder(live_id, conn_id, seq)
@@ -1591,6 +1598,8 @@ class LiveEngine:
                 return False, err, False
             session.last_send_mono = self._clock()
             session.last_send_wall_ms = int(time.time() * 1000)
+            if motion is not None:
+                session.motions.commit(motion, session.last_send_mono)
             session.last_send_kind = f"json:type{msg_type}"
             session.send_json_count += 1
             session.ws_events.append({
@@ -1831,7 +1840,35 @@ class LiveEngine:
             self._log_live({"event": "avatar_changed", "source": "reset", "active_session": self._state == "active"})
             return self.avatar_info()
 
-    def control_action(self, text: str, *, session_id: str | None = None, client_id: str | None = None) -> dict:
+    def _motion_event(self, session, cue, status, reason):
+        when = cue.sent_at if cue.sent_at is not None else self._clock()
+        self._log_live(dict(event="motion_decision", session_id=session.session_id,
+                            elapsed_s=round(when - session.started_mono, 3),
+                            coordinated=session.motions.enabled, number=cue.number,
+                            source=cue.source, family=cue.family, turn=cue.turn,
+                            status=status, reason=reason, previous=cue.previous, gap=cue.gap))
+
+    def _send_motion(self, session, text, source, *, ctx=None, created_ms=None):
+        cue = session.motions.request(source, text, ctx.seq_no if ctx else None, created_ms)
+        prefix = {"thinking": "thinking", "reply": "action"}.get(source, "ctrl-action")
+        sent, err, stale = self._send_session_json(
+            session,
+            lambda live_id, conn_id, seq: {
+                "type": 9, "live_id": live_id, "conn_id": conn_id, "seq_id": seq,
+                "payload": {"text_msg": {"msg_id": f"{prefix}-{uuid.uuid4().hex[:12]}",
+                                         "content": text, "timestamp": int(time.time() * 1000)}},
+            },
+            expected_generation=ctx.generation if ctx else None,
+            waiting_ctx=ctx if source == "thinking" else None,
+            reply_ctx=ctx if source == "reply" else None, motion=cue,
+        )
+        status = "sent" if sent else "skipped" if stale else "failed"
+        reason = "allowed" if sent else err if stale else "send_failed"
+        self._motion_event(session, cue, status, reason)
+        return sent, err, stale
+
+    def control_action(self, text: str, *, session_id: str | None = None, client_id: str | None = None,
+                       idle=False, created_ms=None) -> dict:
         clean = str(text or "").strip()[:200]
         if not clean:
             raise LiveError("动作文本不能为空", "invalid_action_text", 400)
@@ -1843,13 +1880,10 @@ class LiveEngine:
                 raise LiveError("stale session", "stale_session", 409)
             if client_id and session.client_id and session.client_id != client_id:
                 raise LiveError("stale lease", "stale_lease", 409)
-        sent, err, stale = self._send_session_json(
-            session,
-            lambda live_id, conn_id, seq: {
-                "type": 9, "live_id": live_id, "conn_id": conn_id, "seq_id": seq,
-                "payload": {"text_msg": {"msg_id": f"ctrl-action-{uuid.uuid4().hex[:12]}", "content": clean, "timestamp": int(time.time() * 1000)}},
-            },
-        )
+        sent, err, stale = self._send_motion(session, clean, "idle" if idle else "manual",
+                                             created_ms=created_ms)
+        if idle and stale and err in ("repeat", "busy", "expired"):
+            return {"ok": True, "sent": False, "reason": err, "session_id": session.session_id}
         if not sent:
             raise LiveError(f"发送动作失败：{err}", "stale_session" if stale else "send_failed", 409 if stale else 502)
         self._log_live({"event": "vidu_control_action", "session_id": session.session_id, "live_id": session.live_id, "action": clean})
@@ -2225,6 +2259,7 @@ class LiveEngine:
             )
             session.gesture_profile = profile_id
             session.gesture_last = {}
+            session.motions = MotionScheduler(show_config_safe.get("coordinateMotions") is True)
             session.show_config = show_config_safe
             session.memory.enable_vectors(show_config_safe.get("memoryMode"), QwenVectors(
                 self._pending_path.parent / "embedding_budget.json", VOICE_MANAGER._api_key))
@@ -3082,14 +3117,21 @@ class LiveEngine:
     def _send_thinking_action(self, ctx: _TurnContext, *, deferred=False) -> None:
         """LLM/TTS 等待期间先发一个轻微思考动作，避免 Vidu 画面完全静止。"""
         session = ctx.session
+        def skip(reason):
+            cue = session.motions.request("thinking", "", ctx.seq_no)
+            self._motion_event(session, cue, "skipped", reason)
+
         with self._lock:
             if not self._still_waiting_locked(ctx):
+                if self._session is session and self._state == "active":
+                    skip("wait_ended")
                 return
             now = self._clock()
             last = session.last_playback or {}
             ended = last.get("ended_mono")
             closeup = session.gesture_profile == "closeup_emotional_female"
             if ended is not None and now - ended < 1.0:
+                skip("recent_playback")
                 self._log_live({
                     "event": "thinking_action_skipped", "session_id": session.session_id,
                     "live_id": session.live_id, "turn_id": ctx.turn_id,
@@ -3103,6 +3145,7 @@ class LiveEngine:
                     timer.start()
                 return
             if deferred and session.last_wait_motion is not None and now - session.last_wait_motion < 7:
+                skip("wait_cooldown")
                 return
             text = thinking_motion_for(session.gesture_profile)
             if closeup and ended is not None and ctx.focus.get("kind") in ("normal", "merged"):
@@ -3112,17 +3155,12 @@ class LiveEngine:
                            "上身稍微坐直，双肩自然放松，目光回到镜头")
                 text = motions[session.wait_motion_index % len(motions)]
                 session.wait_motion_index += 1
-            session.last_wait_motion = now
-        sent, err, stale = self._send_session_json(
-            session,
-            lambda live_id, conn_id, seq: {
-                "type": 9, "live_id": live_id, "conn_id": conn_id, "seq_id": seq,
-                "payload": {"text_msg": {"msg_id": f"thinking-{uuid.uuid4().hex[:12]}", "content": text, "timestamp": int(time.time() * 1000)}},
-            },
-            expected_generation=ctx.generation, waiting_ctx=ctx,
-        )
+        sent, err, stale = self._send_motion(session, text, "thinking", ctx=ctx)
         if stale:
             return
+        if sent:
+            with self._lock:
+                session.last_wait_motion = self._clock()
         self._log_live({
             "event": "thinking_action_sent" if sent else "thinking_action_failed",
             "session_id": session.session_id, "live_id": session.live_id,
@@ -3195,14 +3233,7 @@ class LiveEngine:
 
     def _send_reply_action(self, ctx: _TurnContext, part: _ReplyPart) -> tuple[bool, str, bool]:
         session = ctx.session
-        sent, err, stale = self._send_session_json(
-            session,
-            lambda live_id, conn_id, seq: {
-                "type": 9, "live_id": live_id, "conn_id": conn_id, "seq_id": seq,
-                "payload": {"text_msg": {"msg_id": f"action-{uuid.uuid4().hex[:12]}", "content": part.motion, "timestamp": int(time.time() * 1000)}},
-            },
-            expected_generation=ctx.generation, reply_ctx=ctx,
-        )
+        sent, err, stale = self._send_motion(session, part.motion, "reply", ctx=ctx)
         if sent:
             part.sent_at = self._clock()
             if part.gesture_id:

@@ -74,7 +74,10 @@ footer{margin:14px 0;color:var(--muted);font-size:12px}
 </div></header>
 <main>
 <div role="alert" id="notice"></div>
-<div id="overview" hidden><div class="row spread"><div class="row"><h2 id="title"></h2><span id="ended"></span></div><small id="meta"></small></div><div id="metrics"></div></div>
+<div id="overview" hidden><div class="row spread"><div class="row"><h2 id="title"></h2><span id="ended"></span></div><small id="meta"></small></div><div id="metrics"></div>
+<details id="motionPanel" hidden><summary id="motionSummary"></summary>
+<small>时间从本场连接起算。已发送只表示指令发出，实际表现请看录像。</small>
+<div id="motions" style="max-height:320px;overflow:auto"></div></details></div>
 <p id="info"></p>
 <div id="empty" class="panel"><h2>正在读取场次</h2><p class="muted">仅加载本机已归档的记录</p></div>
 <div class="workspace" hidden id="work">
@@ -182,7 +185,33 @@ async function load(key,refresh=false){
   }catch(e){$('notice').textContent=e.message;empty('无法加载场次','请检查本机服务，或重新选择场次。')}
   finally{loading=false;$('shows').disabled=$('refresh').disabled=false}
 }
+const motionSources={idle:'待机',thinking:'思考',reply:'回应',manual:'手动'};
+const families={lean:'前倾',shift:'移重心',glance:'侧看',settle:'调整坐姿',cover:'掩嘴',wave:'挥手',heart:'比心',nod:'点头',other:'其他'};
+const motionReasons={busy:'已进入接话',expired:'指令已过期',repeat:'同类动作已发',send_failed:'发送未确认',
+  recent_playback:'上句刚发完',wait_cooldown:'思考动作冷却',wait_ended:'等待已结束',stale_generation:'轮次已更新',
+  stale_session:'场次已更新',turn_canceled:'已撤销',playback_replaced:'播放已切换'};
+function motionLine(m){
+  const prior=m.previous?' · 距 #'+m.previous+' 仅 '+fmt(m.gap,' 秒'):'';
+  const reason=m.status==='sent'?'':' · '+label(motionReasons,m.reason);
+  return '#'+m.number+' · '+fmt(m.seconds,' 秒')+' · '+label(motionSources,m.source)+' / '+
+    label(families,m.family)+' · '+label(motion,m.status)+reason+prior;
+}
+function motionSummary(){
+  const entries=data.motions||[];
+  $('motionPanel').hidden=!entries.length;
+  $('motions').replaceChildren();
+  if(!entries.length)return;
+  $('motionSummary').textContent='动作调度 · '+(entries[0].coordinated?'去重开启':'原策略')+
+    ' · '+entries.length+' 条记录 · 跳过重复 '+entries.filter(m=>m.reason==='repeat').length+' 次';
+  for(const m of entries){
+    const line=node('div','','row');
+    if(m.turn)line.append(ref(m.turn));
+    line.append(node('span',motionLine(m)));
+    $('motions').append(line);
+  }
+}
 function summary(){
+  motionSummary();
   const m=data.meta, rows=data.turns, count=fn=>rows.filter(fn).length;
   $('title').textContent=m.title||'未命名节目';
   $('ended').replaceChildren(badge(m.ended?'已确认结束':'结束待核查',m.ended?'good':'warn'));
@@ -368,6 +397,10 @@ function download(){
       ' · 近期轮次 '+(t.context.recent.join('、')||'无')+' · 首请求字符 '+fmt(t.context.chars)));
     if(t.search.reason||t.errors.length)lines.push(quote([t.search.reason,...t.errors].filter(Boolean).join(' · ')));
     if(marked(t))lines.push('**'+a.status+' · '+a.tag+'**',quote(a.text));
+  }
+  if(data.motions?.length){
+    lines.push('## '+$('motionSummary').textContent);
+    for(const m of data.motions)lines.push(quote((m.turn?'第 '+m.turn+' 轮 · ':'')+motionLine(m)));
   }
   const link=node('a');link.href=URL.createObjectURL(new Blob([lines.join('\n\n')],{type:'text/markdown;charset=utf-8'}));
   link.download='直播复盘-'+m.key.slice(0,14)+'.md';link.click();setTimeout(()=>URL.revokeObjectURL(link.href),1000);

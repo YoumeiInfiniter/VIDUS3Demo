@@ -597,6 +597,8 @@
           </select>
           <div class="row"><button id="btnGestureRefresh" type="button">刷新动作库</button></div>
           <div class="hint" style="margin-top:5px">切换档案后点标题栏“保存配置”或直接重新连接 Vidu；档案在下一场连接生效。当前会议不改热切换。</div>
+          <label class="lockbar"><input type="checkbox" id="cfgCoordinateMotions"> 跨阶段动作去重（实验，下一场生效）</label>
+          <div class="hint">开启后，4 秒内发过的同类动作会让待机和思考指令让位。保留手动控制与回应手势。关闭可用原策略对照，两个模式都能在场次复盘查看动作记录。</div>
           <label class="f" for="cfgIdlePolicy">近景待机策略</label>
           <select id="cfgIdlePolicy">
             <option value="staged">D · 先侧看，再前倾（默认）</option>
@@ -845,7 +847,7 @@ const DEFAULT_CONFIG = {
   gestureProfile: 'closeup_emotional_female', speakingMotion: 'classic', actionTiming: 'lead', actionReturn: false, twoPartActions: false, toneMode: 'off',
   idleAutoTopic: true,
   idleDelay: 20,
-  idlePolicy: 'staged', idleMicroInterval: 4,
+  idlePolicy: 'staged', idleMicroInterval: 4, coordinateMotions: false,
   idleTopics: "最近有什么想推荐给大家的东西？\n今天有没有遇到一件有意思的小事？",
   endTime: 0,
   wrapWarn: 0,
@@ -1074,6 +1076,7 @@ function fillEditors() {
   el('cfgFarewell').value = state.config.farewell;
   if (el('cfgIdleAuto')) el('cfgIdleAuto').checked = state.config.idleAutoTopic !== false;
   if (el('cfgIdleDelay')) el('cfgIdleDelay').value = state.config.idleDelay ?? 20;
+  el('cfgCoordinateMotions').checked = state.config.coordinateMotions === true;
   el('cfgIdlePolicy').value = state.config.idlePolicy === 'fixed' ? 'fixed' : 'staged';
   if (el('cfgIdleMicroInterval')) el('cfgIdleMicroInterval').value = state.config.idleMicroInterval ?? 4;
   if (el('cfgIdleTopics')) el('cfgIdleTopics').value = state.config.idleTopics || '';
@@ -1111,6 +1114,7 @@ function readConfigFromUI() {
   c.farewell = el('cfgFarewell').value.trim();
   c.idleAutoTopic = el('cfgIdleAuto') ? !!el('cfgIdleAuto').checked : true;
   c.idleDelay = Math.max(5, Math.min(300, Number(el('cfgIdleDelay') && el('cfgIdleDelay').value) || 20));
+  c.coordinateMotions = el('cfgCoordinateMotions').checked;
   c.idlePolicy = el('cfgIdlePolicy').value === 'fixed' ? 'fixed' : 'staged';
   c.idleMicroInterval = Math.max(1, Math.min(60, Number(el('cfgIdleMicroInterval') && el('cfgIdleMicroInterval').value) || 4));
   c.idleTopics = el('cfgIdleTopics') ? el('cfgIdleTopics').value.trim() : '';
@@ -2921,13 +2925,20 @@ function maybeSendIdleMicroAction() {
   const action = list[index % list.length];
   const nextDelay = index === 0 ? 5 : 6;
   state.idleMicroAt = state.clock + (staged ? nextDelay : interval);
+  const session = state.viduSessionId;
   state.idleActionShown = action;
   addLog(`真实待机微动作（${staged ? 'D · 分阶段' : 'B · 每 ' + interval + ' 秒'}）：${action}`);
   apiFetch('/api/vidu/control/action', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ text: action, session_id: state.viduSessionId, client_id: state.clientId || '' }),
+    body: JSON.stringify({ text: action, source: 'idle', created_ms: Date.now(), session_id: session, client_id: state.clientId || '' }),
   }).then(r => r.json()).catch(() => null).then(d => {
-    if (d && d.ok === false) addLog('真实待机微动作失败：' + (d.error || ''));
+    if (state.viduSessionId !== session) return;
+    if (!d || d.ok === false) addLog('真实待机微动作未确认：' + (d?.error || '请求失败'));
+    else if (d.sent === false) {
+      const reasons = {busy:'正在接话', repeat:'近期已有同类动作', expired:'指令已过期'};
+      addLog('跳过待机动作 · ' + (reasons[d.reason] || '调度保护'));
+      if (state.idleActionShown === action) state.idleActionShown = null;
+    }
   });
 }
 
