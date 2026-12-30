@@ -51,7 +51,7 @@ IMAGE_FILE = HARNESS_DIR / "私有素材" / "avatar.png"
 VOICE_FILE = HARNESS_DIR / "私有素材" / "voice_id.txt"
 DEEPSEEK_KEY = Path.home() / ".vidus3demo" / "deepseek_api_key"
 LIVE_LOG = REC_DIR / "live_mvp.jsonl"
-HARNESS_VERSION = "v0.3-memory-dev"
+HARNESS_VERSION = "v0.5"
 
 IDLE_MOTION = {
     "enabled": True,
