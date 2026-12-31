@@ -1138,6 +1138,9 @@ class B2BackendTests(EngineTestBase):
         reply = reply or dict(say="好，我挥挥手！", action_decision="execute", action="wave")
         eng, vidu, llm, tts, _ = self.make(llm=FakeLLM(reply=reply), tts=tts or FakeTTS(pcm_bytes=size),
                                         streaming_tts=streaming, thinking_action=False,
+                                        # 节拍测试会瞬间推进超过 10 秒的虚拟时钟，沿用正常会话的保护值。
+                                        # 短心跳与时长上限由独立的看门狗用例覆盖。
+                                        heartbeat_timeout_seconds=60.0, max_session_seconds=0.0,
                                         pcm_chunk_interval=0.1, pcm_chunk_bytes=4800, pcm_tail_chunks=0)
         sid = eng.start(request_id="s", client_id="page")["session_id"]
         now = eng._clock()
